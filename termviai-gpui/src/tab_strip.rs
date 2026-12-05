@@ -28,6 +28,9 @@ pub fn bindings() -> Vec<KeyBinding> {
             Some("TermViAICommandPalette > Input"),
         ));
     }
+    for key in ["enter", "shift-enter", "escape"] {
+        keys.push(KeyBinding::new(key, NoAction, Some("TermViAIFind > Input")));
+    }
     keys
 }
 

@@ -1,3 +1,4 @@
+mod find;
 use gpui::{prelude::*, *};
 use std::{
     ops::Range,
@@ -35,6 +36,7 @@ pub struct TerminalView {
     last_scroll: Instant,
     edge: bool,
     thumb_drag: Option<f32>,
+    find: Option<find::FindState>,
     selection: Selection,
     selection_press: Point<Pixels>,
     selection_pointer: Option<Point<Pixels>>,
@@ -128,7 +130,9 @@ impl TerminalView {
                         } else {
                             s.scroll = s.target;
                         }
-                        if ime_ended
+                        let find_changed = s.poll_find(revision);
+                        if find_changed
+                            || ime_ended
                             || revision != s.revision
                             || delta.abs() > 0.01
                             || s.last_scroll.elapsed() < Duration::from_millis(1500)
@@ -161,6 +165,7 @@ impl TerminalView {
             last_scroll: Instant::now() - Duration::from_secs(5),
             edge: false,
             thumb_drag: None,
+            find: None,
             selection: Selection::default(),
             selection_press: Point::default(),
             selection_pointer: None,
@@ -578,17 +583,6 @@ impl TerminalView {
                             .unwrap_or(cursor.x..cursor.x + 1)
                     });
                 let selected = selected_columns(selection, top + r as isize, cols);
-                // TextRun backgrounds require a separate GPUI paint pass. Draw in
-                // terminal cell coordinates so short lines and wide glyphs stay exact.
-                if let Some(range) = &selected {
-                    w.paint_quad(fill(
-                        Bounds::new(
-                            point(bounds.left() + self.cell * range.start as f32, y),
-                            size(self.cell * range.len() as f32, self.line),
-                        ),
-                        rgba_color(palette.selection_bg),
-                    ));
-                }
                 let mut backgrounds: Vec<(usize, usize, wezterm_term::color::SrgbaTuple)> =
                     Vec::new();
                 let mut text = String::new();
@@ -672,6 +666,16 @@ impl TerminalView {
                             size(self.cell * (end - start) as f32, self.line),
                         ),
                         rgba_color(bg),
+                    ));
+                }
+                self.paint_hits(top + r as isize, cols, bounds, y, w);
+                if let Some(range) = &selected {
+                    w.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left() + self.cell * range.start as f32, y),
+                            size(self.cell * range.len() as f32, self.line),
+                        ),
+                        rgba_color(palette.selection_bg),
                     ));
                 }
                 let cursor_bounds = cursor_columns.map(|range| {
@@ -834,7 +838,7 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.preedit.reconcile(&self.ime_epoch);
         let entity = cx.entity();
-        div()
+        let terminal = div()
             .id("terminal")
             .size_full()
             .overflow_hidden()
@@ -959,7 +963,12 @@ impl Render for TerminalView {
                     move |bounds, _, w, cx| entity.update(cx, |s, cx| s.paint(bounds, w, cx)),
                 )
                 .size_full(),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(terminal)
+            .when(self.find.is_some(), |d| d.child(self.find_bar(cx)))
     }
 }
 impl EntityInputHandler for TerminalView {

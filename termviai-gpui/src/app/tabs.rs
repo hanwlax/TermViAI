@@ -598,6 +598,26 @@ impl AppView {
             }
             return true;
         }
+        if action == FindInTerminal
+            && self.drawer.is_none()
+            && self.menu.is_none()
+            && self.confirm.is_none()
+            && !self.tab_picker
+        {
+            if let Some(id) = self.focused
+                && let Some(p) = self.panes.get(&id)
+                && p.session.online()
+                && (p.view.focus_handle(cx).is_focused(w) || p.view.read(cx).find_focused(w, cx))
+                && (matches!(self.page,Page::Terminal(tab) if self.tabs.iter().any(|t|t.id==tab && t.layout.panes().contains(&id)))
+                    || (self.page == Page::Monitor && self.monitor_active_terminal == Some(id)))
+            {
+                if !held {
+                    p.view.update(cx, |v, cx| v.open_find(w, cx));
+                }
+                return true;
+            }
+            return false;
+        }
         if self.page == Page::Monitor
             && matches!(action, Copy | Paste)
             && self.drawer.is_none()
@@ -632,7 +652,7 @@ impl AppView {
             return false;
         }
         match action {
-            CommandPalette | ZoomPane | SplitRight | SplitDown | FindInTerminal => return false,
+            CommandPalette | FindInTerminal => return false,
             Tab(index) => {
                 if let Some(entry) = self.tab_entries().get(index)
                     && entry.page != self.page
@@ -671,6 +691,29 @@ impl AppView {
                     return false;
                 };
                 match action {
+                    ZoomPane => {
+                        if tab.layout.panes().len() < 2 {
+                            return false;
+                        }
+                        if !held {
+                            self.toggle_zoom(id, pane, w, cx);
+                        }
+                    }
+                    SplitRight | SplitDown => {
+                        if !held {
+                            let host = self.panes[&pane].host.clone();
+                            self.split_pane_with_host(
+                                host,
+                                if action == SplitRight {
+                                    Side::Right
+                                } else {
+                                    Side::Bottom
+                                },
+                                w,
+                                cx,
+                            );
+                        }
+                    }
                     FocusPane(side) => {
                         if let Some(next) = tab.layout.neighbor(pane, side) {
                             tab.last_focused = Some(next);

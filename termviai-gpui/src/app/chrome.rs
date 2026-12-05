@@ -1746,6 +1746,21 @@ impl Render for AppView {
                 let k = &e.keystroke;
                 if s.palette.is_some() {
                     if s.palette_key(e, w, cx) {
+                        s.shortcut_keys_down.insert(k.key.clone());
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if s.drawer.is_none()
+                    && s.menu.is_none()
+                    && s.confirm.is_none()
+                    && !s.tab_picker
+                    && matches!(k.key.as_str(), "enter" | "escape")
+                    && let Some(p) = s.focused.and_then(|id| s.panes.get(&id))
+                    && p.view.read(cx).find_focused(w, cx)
+                {
+                    if p.view.update(cx, |v, cx| v.find_key(e, w, cx)) {
+                        s.shortcut_keys_down.insert(k.key.clone());
                         cx.stop_propagation();
                     }
                     return;
@@ -1871,6 +1886,10 @@ impl Render for AppView {
                         || s.confirm.is_some()
                         || s.drawer.is_some()
                         || (s.page == Page::Monitor
+                            && !s
+                                .monitor_active_terminal
+                                .and_then(|id| s.panes.get(&id))
+                                .is_some_and(|p| p.view.focus_handle(cx).is_focused(w))
                             && (s.monitor_reason.is_some()
                                 || s.monitor_detail.is_some_and(|(_, n, _)| n.is_some())))
                         || s.drag_source.is_some())

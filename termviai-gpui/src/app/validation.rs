@@ -323,6 +323,128 @@ mod tests {
         );
     }
     #[test]
+    fn find_shortcut_restores_terminal_focus_in_tabs_and_monitor() {
+        use gpui::Focusable;
+        native_test(
+            "find_shortcut_restores_terminal_focus_in_tabs_and_monitor",
+            |cx| {
+                cx.bind_keys(termviai_gpui::tab_strip::bindings());
+                cx.bind_keys(termviai_gpui::terminal_keys::bindings());
+                let mut app = None;
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            show: false,
+                            focus: false,
+                            ..Default::default()
+                        },
+                        |w, cx| {
+                            let view = cx.new(|cx| AppView::new(w, cx));
+                            view.update(cx, |s, cx| s.connect(None, w, cx));
+                            app = Some(view.clone());
+                            cx.new(|cx| gpui_component::Root::new(view, w, cx))
+                        },
+                    )
+                    .unwrap();
+                let app = app.unwrap();
+                let pane_id = app.read(cx).focused.unwrap();
+                let pane = &app.read(cx).panes[&pane_id];
+                let session = pane.session.clone();
+                let terminal = pane.view.clone();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !session.online() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                cx.spawn(async move |cx| {
+                    for monitor in [false, true] {
+                        let before = session.follow.load(std::sync::atomic::Ordering::Acquire);
+                        cx.update_window(window.into(), |_, w, cx| {
+                            if monitor {
+                                app.update(cx, |s, cx| {
+                                    s.tabs.clear();
+                                    s.settings.npu_monitor_enabled = false;
+                                    s.monitor.add(super::Host::default());
+                                    s.monitor_detail = Some((0, Some(0), None));
+                                    s.monitor_terminals = vec![pane_id];
+                                    s.monitor_active_terminal = Some(pane_id);
+                                    s.activate_tab(Page::Monitor, w, cx);
+                                });
+                            }
+                            w.refresh();
+                            w.draw(cx).clear();
+                            terminal.focus_handle(cx).focus(w);
+                            w.dispatch_keystroke(
+                                gpui::Keystroke::parse("ctrl-shift-f").unwrap(),
+                                cx,
+                            );
+                            assert!(terminal.read(cx).find_focused(w, cx));
+                            w.refresh();
+                            w.draw(cx).clear();
+                            w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+                            assert!(terminal.focus_handle(cx).is_focused(w));
+                            assert!(!terminal.read(cx).find_focused(w, cx));
+                            w.refresh();
+                            w.draw(cx).clear();
+                            w.dispatch_keystroke(
+                                gpui::Keystroke::parse(if monitor { "escape" } else { "left" })
+                                    .unwrap(),
+                                cx,
+                            );
+                            if monitor {
+                                assert_eq!(app.read(cx).monitor_detail, Some((0, Some(0), None)));
+                            }
+                        })
+                        .unwrap();
+                        gpui::Timer::after(std::time::Duration::from_millis(30)).await;
+                        assert!(
+                            session.follow.load(std::sync::atomic::Ordering::Acquire) > before,
+                            "terminal input after Escape must reach the PTY (monitor={monitor})"
+                        );
+                    }
+                    cx.update(|cx| cx.quit()).unwrap();
+                })
+                .detach();
+            },
+        );
+    }
+
+    #[test]
+    fn shortcut_split_and_zoom_keep_the_new_pane_visible() {
+        use gpui::Focusable;
+        use termviai_gpui::terminal_keys::Shortcut;
+        native_test("shortcut_split_and_zoom_keep_the_new_pane_visible", |cx| {
+            cx.open_window(
+                WindowOptions {
+                    show: false,
+                    focus: false,
+                    ..Default::default()
+                },
+                |w, cx| {
+                    let app = cx.new(|cx| AppView::new(w, cx));
+                    app.update(cx, |s, cx| {
+                        s.connect(None, w, cx);
+                        assert!(s.handle_shortcut(Shortcut::SplitRight, false, w, cx));
+                        let second = s.focused.unwrap();
+                        assert!(s.handle_shortcut(Shortcut::ZoomPane, false, w, cx));
+                        assert_eq!(s.tabs.last().unwrap().zoom, Some(second));
+                        assert!(s.handle_shortcut(Shortcut::SplitDown, false, w, cx));
+                        let tab = s.tabs.last().unwrap();
+                        assert_eq!(tab.layout.panes().len(), 3);
+                        assert_eq!(tab.broadcast.pane_count(), 3);
+                        assert!(tab.zoom.is_none());
+                        let third = s.focused.unwrap();
+                        assert_ne!(third, second);
+                        assert!(s.panes[&third].view.focus_handle(cx).is_focused(w));
+                    });
+                    cx.new(|cx| gpui_component::Root::new(app, w, cx))
+                },
+            )
+            .unwrap();
+            cx.quit();
+        });
+    }
+    #[test]
     fn settings_scroll_range_tracks_visible_controls() {
         native_test("settings_scroll_range_tracks_visible_controls", |cx| {
             for (width, height, overflows) in [

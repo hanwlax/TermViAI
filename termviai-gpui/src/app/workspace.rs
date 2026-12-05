@@ -352,12 +352,18 @@ impl AppView {
             Phase::Failed | Phase::Closed => {
                 footer = footer.child(
                     self.primary_button(("retry-session", id), "Reconnect")
-                        .on_click(cx.listener(move |s, _, w, cx| s.reconnect_pane(id, w, cx))),
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.reconnect_pane(id, w, cx);
+                            s.focused = Some(id);
+                            s.panes[&id].view.focus_handle(cx).focus(w);
+                            cx.notify();
+                        })),
                 )
             }
             _ => {}
         }
         div()
+            .track_focus(&p.view.focus_handle(cx))
             .flex()
             .flex_col()
             .size_full()
@@ -403,6 +409,30 @@ impl AppView {
                     ),
             )
             .into_any_element()
+    }
+    pub(super) fn toggle_zoom(
+        &mut self,
+        tab_id: usize,
+        pane: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let members = tab.layout.panes();
+        if members.len() < 2 || !members.contains(&pane) {
+            return;
+        }
+        tab.zoom = if tab.zoom == Some(pane) {
+            None
+        } else {
+            Some(pane)
+        };
+        tab.last_focused = Some(pane);
+        self.focused = Some(pane);
+        self.panes[&pane].view.focus_handle(cx).focus(w);
+        cx.notify();
     }
     pub(super) fn terminal_page(
         &self,
@@ -658,6 +688,21 @@ impl AppView {
                                     cx.notify();
                                 })),
                         )
+                        .when_some(t.zoom, |d, pane| {
+                            d.child(
+                                self.button(
+                                    "restore-zoom",
+                                    format!("Zoomed (1/{count}) · Restore"),
+                                )
+                                .h(px(22.))
+                                .rounded_full()
+                                .text_size(px(11.))
+                                .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                                .on_click(cx.listener(
+                                    move |s, _, w, cx| s.toggle_zoom(tab_id, pane, w, cx),
+                                )),
+                            )
+                        })
                         .child(div().flex_1())
                         .child(
                             self.badge(counts.label())
@@ -960,6 +1005,13 @@ impl AppView {
                     .when_some(p.host.as_ref(), |d, h| {
                         d.child(self.mono(h.address.clone()).min_w_0().truncate())
                     })
+                    .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        if e.click_count() == 2 && group {
+                            cx.stop_propagation();
+                            s.toggle_zoom(tab, id, w, cx);
+                        }
+                    }))
                     .on_drag(drag, move |d: &Drag, _, _, cx| {
                         owner.update(cx, |s, cx| {
                             s.clear_drag();
@@ -1000,18 +1052,7 @@ impl AppView {
                     .on_mouse_down(MouseButton::Left, preserve_input_focus)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
-                        if let Some(t) = s.tabs.iter_mut().find(|t| t.id == tab) {
-                            t.zoom = if t.zoom.is_some() { None } else { Some(id) };
-                            // Zooming a different pane hides the old input target.
-                            // Focus the remaining visible terminal in that case.
-                            if t.zoom.is_some() && s.focused != Some(id) {
-                                s.focused = Some(id);
-                                if let Some(pane) = s.panes.get(&id) {
-                                    pane.view.focus_handle(cx).focus(w);
-                                }
-                            }
-                        }
-                        cx.notify();
+                        s.toggle_zoom(tab, id, w, cx);
                     })),
                 )
             })
