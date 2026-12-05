@@ -228,7 +228,7 @@ mod tests {
                     "Settings {width}x{height}: viewport {viewport:?}, vertical range {range:?}"
                 );
                 // Both the window chrome and the Settings toolbar sit above the scroller.
-                assert!(bounds.origin.y >= px(46. + 38.));
+                assert!(bounds.origin.y >= px(38. + 32.));
                 assert!((height - f32::from(bounds.bottom())).abs() <= 2.);
                 assert_eq!(range > px(0.), overflows, "{width}x{height}");
             }
@@ -237,17 +237,18 @@ mod tests {
     }
 
     #[test]
-    fn tool_pages_keep_add_on_left_and_reflow_cards_on_resize() {
+    fn tool_pages_expose_add_actions_and_reflow_cards_on_resize() {
         use gpui::{Focusable, point};
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows::Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
             UI::WindowsAndMessaging::{
-                SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SIZE,
+                SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+                WM_RBUTTONUP, WM_SIZE,
             },
         };
         native_test(
-            "tool_pages_keep_add_on_left_and_reflow_cards_on_resize",
+            "tool_pages_expose_add_actions_and_reflow_cards_on_resize",
             |cx| {
                 let mut app = None;
                 let window = cx
@@ -318,7 +319,6 @@ mod tests {
                     }
                 }
                 unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(1280., 820.))); }
-                let mut target = None;
                 for (page, scroll_id) in [
                     (Page::Keychain, "keychain-page"), (Page::Hosts, "hosts-page"),
                     (Page::Forwarding, "forward-page"), (Page::Monitor, "monitor-page")
@@ -334,7 +334,12 @@ mod tests {
                         w.draw(cx).clear();
                         app.read(cx).scrollers[scroll_id].bounds()
                     }).unwrap();
-                    let position = *target.get_or_insert(point(bounds.left() + px(53.), bounds.top() - px(30.)));
+                    let x = if matches!(page, Page::Monitor | Page::Hosts) {
+                        bounds.right() - px(55.)
+                    } else {
+                        bounds.left() + px(53.)
+                    };
+                    let position = point(x, bounds.top() - px(24.));
                     let pos = coords(f32::from(position.x), f32::from(position.y));
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -500,6 +505,46 @@ mod tests {
                         std::process::exit(1);
                     }
                 }
+                // Exercise the full form layer, including its animated hitboxes and backdrop.
+                for (width, theme) in [(1280., super::Theme::Ink), (780., super::Theme::Navy), (550., super::Theme::Light)] {
+                    unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
+                    cx.update_window(window.into(), |_, w, cx| {
+                        app.update(cx, |s, cx| {
+                            s.apply_theme(theme, w, cx);
+                            s.activate_tab(Page::Hosts, w, cx);
+                            s.open_form(FormKind::Host(None), w, cx);
+                        });
+                        w.refresh();
+                        w.draw(cx).clear();
+                    }).unwrap();
+                    cx.background_executor().timer(std::time::Duration::from_millis(220)).await;
+                    let (inside, outside) = cx.update_window(window.into(), |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear();
+                        let s = app.read(cx);
+                        let bounds = s.scrollers["drawer-scroll"].bounds();
+                        let edge = f32::from(w.viewport_size().width);
+                        let expected = 380_f32.min((edge - s.sidebar_width()) * 0.92);
+                        if (f32::from(bounds.right()) - edge).abs() > 2.
+                            || (f32::from(bounds.size.width) - expected).abs() > 2. {
+                            eprintln!("Inspector at {width} px: expected width {expected} at right edge {edge}, got {bounds:?}");
+                            std::process::exit(1);
+                        }
+                        let y = f32::from(bounds.top()) + 8.;
+                        (coords(f32::from(bounds.left()) + 6., y), coords(f32::from(bounds.left()) - 8., y))
+                    }).unwrap();
+                    for (position, stays_open) in [(inside, true), (outside, false)] {
+                        unsafe {
+                            SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(position));
+                            SendMessageW(hwnd, WM_LBUTTONUP, None, Some(position));
+                        }
+                        if cx.update(|cx| app.read(cx).drawer.is_some()).unwrap() != stays_open {
+                            eprintln!("Inspector at {width} px: incorrect dismissal at {position:?}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(780., 820.))); }
                 let pin_path = super::HostStore::known_hosts_path();
                 std::fs::create_dir_all(pin_path.parent().unwrap()).unwrap();
                 std::fs::write(&pin_path, r#"{"example.test:22":"SHA256:test"}"#).unwrap();
@@ -522,6 +567,82 @@ mod tests {
                 }
 
                 unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(1280., 820.))); }
+                let (pills_x, pills_y, group_bounds) = cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        s.store.groups = [("A", ""), ("B", ""), ("C", "B")]
+                            .into_iter().map(|(name, parent)| super::HostGroup {
+                                id: name.into(), name: name.into(), parent_id: parent.into(),
+                            }).collect();
+                        s.activate_tab(Page::Hosts, w, cx);
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                    let s = app.read(cx);
+                    let body = s.scrollers["hosts-page"].bounds();
+                    let gutter = AppView::tool_gutter(w);
+                    (f32::from(body.left()) + gutter, f32::from(body.top()) + gutter + 14.,
+                     s.scrollers["tab-groups"].bounds())
+                }).unwrap();
+                // Root pills stay at the same location on leaf, parent and nested pages.
+                for (x, y, expected) in [(90., 0., "A"), (174., 0., "B"), (14., 88., "C"), (90., 0., "A"), (20., 0., "")] {
+                    let pos = coords(pills_x + x, pills_y + y);
+                    unsafe {
+                        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
+                        SendMessageW(hwnd, WM_LBUTTONUP, None, Some(pos));
+                    }
+                    cx.update_window(window.into(), |_, w, cx| {
+                        let group = &app.read(cx).group;
+                        if group != expected {
+                            eprintln!("Hosts pill at ({x}, {y}): expected {expected:?}, got {group:?}");
+                            std::process::exit(1);
+                        }
+                        w.refresh();
+                        w.draw(cx).clear();
+                    }).unwrap();
+                }
+                let group_row = cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        for _ in 0..24 {
+                            s.page = Page::Hosts;
+                            s.add_tab_group(w, cx);
+                        }
+                        s.page = Page::Hosts;
+                        s.menu = Some((MenuKind::AddCredential, point(px(500.), px(150.))));
+                        cx.notify();
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                    let scroll = &app.read(cx).scrollers["tab-groups"];
+                    if scroll.bounds() != group_bounds || scroll.max_offset().height <= px(1.) {
+                        eprintln!("Tab Groups must overflow within the original sidebar viewport");
+                        std::process::exit(1);
+                    }
+                    scroll.scroll_to_bottom();
+                    w.refresh();
+                    w.draw(cx).clear();
+                    let scroll = &app.read(cx).scrollers["tab-groups"];
+                    if (scroll.offset().y + scroll.max_offset().height).abs() > px(1.) {
+                        eprintln!("Bottom tab group is unreachable");
+                        std::process::exit(1);
+                    }
+                    coords(f32::from(group_bounds.left()) + 22., f32::from(group_bounds.bottom()) - 18.)
+                }).unwrap();
+                // A right press here would normally open the underlying group's own menu.
+                unsafe { SendMessageW(hwnd, WM_RBUTTONDOWN, Some(WPARAM(2)), Some(group_row)); }
+                if cx.update(|cx| app.read(cx).menu.is_some()).unwrap() {
+                    eprintln!("Right press outside the menu reopened or retained a menu");
+                    std::process::exit(1);
+                }
+                unsafe { SendMessageW(hwnd, WM_RBUTTONUP, None, Some(group_row)); }
+                cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        s.active_tab_group = 0;
+                        s.tab_groups.truncate(1);
+                        cx.notify();
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                }).unwrap();
                 let (left, right, left_press, track, track_end, close) =
                     cx.update_window(window.into(), |_, w, cx| {
                         let (left, right) = app.update(cx, |s, cx| {
@@ -551,6 +672,30 @@ mod tests {
                          coords(f32::from(b.right())-3., f32::from(b.top())+8.),
                          coords(f32::from(b.right())-15., f32::from(b.top())-22.))
                     }).unwrap();
+                cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        s.menu = Some((MenuKind::Tab(s.tabs[0].id), point(px(850.), px(50.))));
+                        cx.notify();
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                }).unwrap();
+                unsafe { SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(left_press)); }
+                let dismissed = cx.update(|cx| {
+                    let s = app.read(cx);
+                    s.menu.is_none() && !s.panes[&left].view.read(cx).pointer_test_state().2
+                }).unwrap();
+                if !dismissed {
+                    eprintln!("Press in terminal did not dismiss menu cleanly");
+                    std::process::exit(1);
+                }
+                unsafe { SendMessageW(hwnd, WM_LBUTTONUP, None, Some(left_press)); }
+                // Hidden HWNDs do not present another frame between synchronous messages.
+                // Rebuild hitboxes after the menu closes before starting the next gesture.
+                cx.update_window(window.into(), |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear();
+                }).unwrap();
                 // Simulate a lost release on the left, then a fresh scrollbar gesture on the right.
                 unsafe {
                     SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(left_press));

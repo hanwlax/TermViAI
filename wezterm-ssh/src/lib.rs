@@ -12,6 +12,7 @@ mod filewrap;
 mod forward;
 pub mod forward_network;
 mod host;
+pub mod jump_host;
 pub mod known_hosts;
 pub use forward::{
     RemoteForward, RemoteForwardSetup, RemoteForwardSetupUnavailable, RemoteListenerRefused,

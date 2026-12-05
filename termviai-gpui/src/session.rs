@@ -93,6 +93,25 @@ impl wezterm_term::AlertHandler for Alerts {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaneStatus {
+    Online,
+    Connecting,
+    Offline,
+}
+
+impl PaneStatus {
+    fn from_state(connected: bool, ended: bool, phase: Phase) -> Self {
+        if connected {
+            Self::Online
+        } else if ended || matches!(phase, Phase::Failed | Phase::Closed) {
+            Self::Offline
+        } else {
+            Self::Connecting
+        }
+    }
+}
+
 pub struct State {
     pub term: Terminal,
     pub connected: bool,
@@ -126,6 +145,7 @@ pub struct Session {
     pub host: Option<Host>,
     pub state: Arc<Mutex<State>>,
     pub auth: Arc<Control>,
+    pub route: Vec<Host>,
     pub revision: Arc<AtomicU64>,
     pub follow: AtomicU64,
     pub bells: Arc<AtomicU64>,
@@ -141,16 +161,36 @@ impl Session {
         theme: Theme,
         keepalive: u64,
     ) -> Arc<Self> {
-        let plan = host
+        let route = host
             .as_ref()
-            .map(|h| authentication_plan(h, store, keepalive));
-        Self::start(id, host, theme, plan)
+            .map(|h| {
+                store.chain_hops(h).map(|hops| {
+                    hops.into_iter()
+                        .map(|(node, _)| node.clone())
+                        .chain(std::iter::once(h.clone()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .transpose();
+        let (nodes, plan) = match route {
+            Ok(Some(nodes)) => {
+                let plans = nodes
+                    .iter()
+                    .map(|h| authentication_plan(h, store, keepalive))
+                    .collect();
+                (nodes, Some(Ok(plans)))
+            }
+            Ok(None) => (Vec::new(), None),
+            Err(err) => (host.iter().cloned().collect(), Some(Err(err))),
+        };
+        Self::start(id, host, theme, nodes, plan)
     }
     fn start(
         id: usize,
         host: Option<Host>,
         theme: Theme,
-        plan: Option<Vec<Candidate>>,
+        route: Vec<Host>,
+        plan: Option<anyhow::Result<Vec<Vec<Candidate>>>>,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::sync_channel(64);
         let bells = Arc::new(AtomicU64::new(0));
@@ -173,6 +213,7 @@ impl Session {
         let s = Arc::new(Self {
             id,
             host: host.clone(),
+            route,
             state: Arc::new(Mutex::new(State {
                 term,
                 connected: false,
@@ -199,7 +240,30 @@ impl Session {
             let result = (|| -> anyhow::Result<()> {
                 let (pty, mut child): (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>) =
                     if let Some(plan) = plan {
-                        let session = authentication::connect(&control, plan)?;
+                        let plans = plan?;
+                        let chained = plans.len() > 1;
+                        let mut upstream = None;
+                        for (index, candidates) in plans.into_iter().enumerate() {
+                            loop {
+                                control.begin_hop(index);
+                                let result = authentication::connect_with(
+                                    &control,
+                                    candidates.clone(),
+                                    |cfg| wezterm_ssh::Session::connect_via(cfg, upstream.as_ref()),
+                                );
+                                match result {
+                                    Ok(session) => {
+                                        upstream = Some(session);
+                                        break;
+                                    }
+                                    Err(e) if chained && !cancelled.load(Ordering::Acquire) => {
+                                        control.wait_for_hop_retry(format!("{e:#}"))?;
+                                    }
+                                    Err(e) => return Err(e),
+                                }
+                            }
+                        }
+                        let session = upstream.context("Empty SSH route")?;
                         diagnostics = session.diagnostics();
                         ensure!(!cancelled.load(Ordering::Acquire), "Connection closed");
                         let (pty, child) = smol::block_on(session.request_pty(
@@ -339,6 +403,10 @@ impl Session {
         });
         s
     }
+    pub fn status(&self) -> PaneStatus {
+        let state = self.state.lock().unwrap();
+        PaneStatus::from_state(state.connected, state.ended, self.auth.phase())
+    }
     pub fn online(&self) -> bool {
         self.state.lock().unwrap().connected
     }
@@ -462,6 +530,7 @@ pub fn connection_config(host: &Host, keepalive: u64) -> anyhow::Result<wezterm_
     if !host.credential_ref().is_empty() {
         cfg.insert("termviai_credential".into(), host.credential_ref().into());
     }
+    host.configure_jump_host(&mut cfg)?;
     Ok(cfg)
 }
 pub fn candidate(label: String, host: anyhow::Result<Host>, keepalive: u64) -> Candidate {
@@ -496,6 +565,36 @@ pub fn authentication_plan(host: &Host, store: &HostStore, keepalive: u64) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pane_status_tracks_startup_authentication_and_exit() {
+        for phase in [
+            Phase::Trying,
+            Phase::Opening,
+            Phase::Verify,
+            Phase::Waiting,
+            Phase::Challenge,
+        ] {
+            assert_eq!(
+                PaneStatus::from_state(false, false, phase),
+                PaneStatus::Connecting
+            );
+        }
+        for phase in [Phase::Failed, Phase::Closed] {
+            assert_eq!(
+                PaneStatus::from_state(false, false, phase),
+                PaneStatus::Offline
+            );
+        }
+        assert_eq!(
+            PaneStatus::from_state(true, false, Phase::Opening),
+            PaneStatus::Online
+        );
+        assert_eq!(
+            PaneStatus::from_state(false, true, Phase::Connected),
+            PaneStatus::Offline
+        );
+    }
+
     fn output_state() -> State {
         State {
             term: Terminal::new(
@@ -738,11 +837,12 @@ mod tests {
             id,
             Some(Host::default()),
             Theme::Ink,
-            Some(vec![Candidate {
+            vec![Host::default()],
+            Some(Ok(vec![vec![Candidate {
                 label: "fixture".into(),
                 config,
                 error: None,
-            }]),
+            }]])),
         );
         let mut revision = u64::MAX;
         wait_for(&s, || {

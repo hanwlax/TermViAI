@@ -19,6 +19,12 @@ pub struct Host {
     pub label: String,
     pub address: String,
     pub port: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jump_host: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chain_id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
     pub username: String,
     // Key authentication can use another account without overwriting manual credentials.
     pub key_username: String,
@@ -39,6 +45,10 @@ impl Host {
     pub fn validate(&mut self) -> anyhow::Result<()> {
         self.label = self.label.trim().to_owned();
         self.address = self.address.trim().to_owned();
+        self.jump_host = self.jump_host.trim().to_owned();
+        if !self.jump_host.is_empty() {
+            wezterm_ssh::jump_host::JumpHost::parse(&self.jump_host)?;
+        }
         self.username = self.username.trim().to_owned();
         self.group = self.group.trim().to_owned();
         self.identity_file = self.identity_file.trim().to_owned();
@@ -90,6 +100,35 @@ impl Host {
             bail!("The private key file does not exist on this computer.");
         }
         Ok(())
+    }
+
+    // Older host files have no ID. Freeze this key on the first edit so references
+    // survive a rename, credential change or group move without rewriting old files.
+    pub fn chain_key(&self) -> String {
+        if self.chain_id.is_empty() {
+            serde_json::to_string(&(&self.label, &self.address, self.port, &self.username)).unwrap()
+        } else {
+            self.chain_id.clone()
+        }
+    }
+
+    pub fn configure_jump_host(&self, cfg: &mut wezterm_ssh::ConfigMap) -> anyhow::Result<()> {
+        use wezterm_ssh::jump_host::{JumpHost, CONFIG_KEY};
+        // Only the explicit Host field selects this transport.
+        cfg.remove(CONFIG_KEY);
+        if !self.jump_host.is_empty() {
+            JumpHost::parse(&self.jump_host)?;
+            cfg.insert(CONFIG_KEY.into(), self.jump_host.clone());
+            cfg.remove("proxycommand");
+            cfg.insert("termviai_no_ssh_config".into(), "yes".into());
+        }
+        Ok(())
+    }
+
+    pub fn network_host(&self) -> &str {
+        wezterm_ssh::jump_host::JumpHost::parse(&self.jump_host)
+            .map(|jump| jump.address)
+            .unwrap_or(&self.address)
     }
 
     pub fn credential_ref(&self) -> &str {
@@ -341,7 +380,123 @@ pub struct HostStore {
     pub identities: Vec<Identity>,
 }
 
+pub struct ChainIndex<'a> {
+    hosts: std::collections::HashMap<String, Option<&'a Host>>,
+}
+
+impl<'a> ChainIndex<'a> {
+    /// In connection order. The owner marks inherited nodes in the editor.
+    pub fn hops(&self, target: &Host) -> anyhow::Result<Vec<(&'a Host, Option<&'a Host>)>> {
+        let mut seen = std::collections::HashSet::from([target.chain_key()]);
+        let mut result = Vec::new();
+        let mut pending: Vec<_> = target
+            .chain
+            .iter()
+            .rev()
+            .map(|key| (key, None, false))
+            .collect();
+        while let Some((key, owner, expanded)) = pending.pop() {
+            let host = self
+                .hosts
+                .get(key)
+                .context("A host in this chain was removed. Edit the chain.")?
+                .context("Two saved hosts have the same identity. Edit the intended host first.")?;
+            if expanded {
+                result.push((host, owner));
+                continue;
+            }
+            anyhow::ensure!(
+                seen.insert(key.clone()),
+                "The chain already includes {}.",
+                host.label
+            );
+            pending.push((key, owner, true));
+            pending.extend(host.chain.iter().rev().map(|key| (key, Some(host), false)));
+        }
+        anyhow::ensure!(
+            result.is_empty() || target.jump_host.is_empty(),
+            "Replace the destination's legacy OpenSSH hop before adding a chain."
+        );
+        for (host, _) in result.iter().skip(1) {
+            anyhow::ensure!(
+                host.jump_host.is_empty(),
+                "{} has a legacy OpenSSH hop and must be first in the chain.",
+                host.label
+            );
+        }
+        Ok(result)
+    }
+}
+
 impl HostStore {
+    pub fn chain_index(&self) -> ChainIndex<'_> {
+        let mut hosts = std::collections::HashMap::new();
+        for host in &self.hosts {
+            hosts
+                .entry(host.chain_key())
+                .and_modify(|h| *h = None)
+                .or_insert(Some(host));
+        }
+        ChainIndex { hosts }
+    }
+
+    pub fn chain_hops(&self, target: &Host) -> anyhow::Result<Vec<(&Host, Option<&Host>)>> {
+        if target.chain.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.chain_index().hops(target)
+    }
+
+    pub fn validate_chain_dependents(&self, changed: &str) -> anyhow::Result<()> {
+        let mut affected = std::collections::HashSet::from([changed.to_owned()]);
+        loop {
+            let before = affected.len();
+            for host in &self.hosts {
+                if host.chain.iter().any(|key| affected.contains(key)) {
+                    affected.insert(host.chain_key());
+                }
+            }
+            if affected.len() == before {
+                break;
+            }
+        }
+        for host in &self.hosts {
+            if affected.contains(&host.chain_key()) {
+                self.chain_hops(host)
+                    .with_context(|| format!("Invalid chain for {}", host.label))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn background_config(
+        &self,
+        target: &Host,
+        build: impl Fn(&Host) -> anyhow::Result<wezterm_ssh::ConfigMap>,
+    ) -> anyhow::Result<wezterm_ssh::ConfigMap> {
+        let mut config = build(target)?;
+        config.remove("termviai_chain_configs");
+        config.remove("termviai_first_hop");
+        let hops = self.chain_hops(target)?;
+        if let Some((first, _)) = hops.first() {
+            let mut configs = Vec::new();
+            for (host, _) in hops.iter() {
+                let mut resolved = (*host).clone();
+                resolved.resolve_identity(self)?;
+                configs.push(build(&resolved)?);
+            }
+            config.insert(
+                "termviai_chain_configs".into(),
+                serde_json::to_string(&configs)?,
+            );
+            config.insert(
+                "termviai_first_hop".into(),
+                first.network_host().to_string(),
+            );
+        }
+        Ok(config)
+    }
+
     pub fn save_key(
         &mut self,
         original: Option<&KeyFile>,
@@ -695,6 +850,16 @@ impl HostStore {
             .iter()
             .position(|host| host == original)
             .context("This host changed or was deleted. Reopen its menu and try again.")?;
+        if let Some(owner) = self
+            .hosts
+            .iter()
+            .find(|h| h.chain.contains(&original.chain_key()))
+        {
+            bail!(
+                "{} uses this host in its chain. Edit that chain first.",
+                owner.label
+            );
+        }
         self.hosts.remove(index);
         // Saved workspaces, recent connections and duplicates can still own the
         // credential reference. Removing a library entry does not revoke it.
@@ -709,6 +874,7 @@ impl HostStore {
         );
         let mut copy = original.clone();
         let base = format!("{}-copy", original.label);
+        copy.chain_id = new_credential_id();
         copy.label = base.clone();
         let mut suffix = 2;
         while self.hosts.iter().any(|host| host.label == copy.label) {
@@ -764,9 +930,102 @@ impl HostStore {
     }
 }
 
+pub fn connect_background_route(
+    mut config: wezterm_ssh::ConfigMap,
+    mut authenticate: impl FnMut(
+        smol::channel::Receiver<wezterm_ssh::SessionEvent>,
+    ) -> anyhow::Result<()>,
+) -> anyhow::Result<wezterm_ssh::Session> {
+    let hops: Vec<wezterm_ssh::ConfigMap> = config
+        .remove("termviai_chain_configs")
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?
+        .unwrap_or_default();
+    let mut upstream = None;
+    for node in hops.into_iter().chain(std::iter::once(config)) {
+        let name = node.get("hostname").cloned().unwrap_or_default();
+        let (session, events) = wezterm_ssh::Session::connect_via(node, upstream.as_ref())?;
+        authenticate(events).with_context(|| format!("Connecting to {name}"))?;
+        upstream = Some(session);
+    }
+    upstream.context("Empty SSH route")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_host_chains_expand_in_order_and_keep_inherited_ownership() {
+        let mut first = Host::quick_connect("first.example").unwrap();
+        let first_id = first.chain_key();
+        first.chain_id = first_id.clone();
+        first.label = "Renamed gateway".into();
+        let mut second = Host::quick_connect("second.example").unwrap();
+        second.chain = vec![first_id.clone()];
+        let mut target = Host::quick_connect("target.example").unwrap();
+        target.chain = vec![second.chain_key()];
+        let mut store = HostStore {
+            hosts: vec![first.clone(), second.clone(), target.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            store.chain_hops(&target).unwrap(),
+            vec![(&first, Some(&second)), (&second, None)]
+        );
+        assert!(store.remove_host(&first).is_err());
+        let cfg = store
+            .background_config(&target, |h| {
+                Ok(wezterm_ssh::ConfigMap::from([(
+                    "hostname".into(),
+                    h.address.clone(),
+                )]))
+            })
+            .unwrap();
+        let hops: Vec<wezterm_ssh::ConfigMap> =
+            serde_json::from_str(&cfg["termviai_chain_configs"]).unwrap();
+        assert_eq!(
+            (&hops[0]["hostname"], &hops[1]["hostname"]),
+            (&first.address, &second.address)
+        );
+        assert_eq!(cfg["termviai_first_hop"], first.address);
+        target.chain.insert(0, first_id.clone());
+        assert!(store.chain_hops(&target).is_err());
+        target.chain = vec!["missing".into()];
+        assert!(store.chain_hops(&target).is_err());
+        target.chain.clear();
+        assert!(store.chain_hops(&target).unwrap().is_empty());
+        store.hosts[0].chain = vec![second.chain_key()];
+        assert!(store.validate_chain_dependents(&first_id).is_err());
+    }
+
+    #[test]
+    fn jump_host_round_trip_and_removal_preserve_ssh_defaults() {
+        use wezterm_ssh::jump_host::CONFIG_KEY;
+        let mut host: Host = serde_json::from_str(r#"{"address":"internal","port":22}"#).unwrap();
+        let mut cfg =
+            wezterm_ssh::ConfigMap::from([("proxycommand".into(), "from-ssh-config".into())]);
+        host.configure_jump_host(&mut cfg).unwrap();
+        assert_eq!(cfg["proxycommand"], "from-ssh-config");
+        assert!(!cfg.contains_key(CONFIG_KEY));
+
+        host.jump_host = "  dev@gateway:2222 ".into();
+        host.validate().unwrap();
+        let mut edited: Host =
+            serde_json::from_value(serde_json::to_value(&host).unwrap()).unwrap();
+        assert_eq!(edited.jump_host, "dev@gateway:2222");
+        assert_eq!(edited.network_host(), "gateway");
+        edited.configure_jump_host(&mut cfg).unwrap();
+        assert_eq!(cfg[CONFIG_KEY], edited.jump_host);
+        assert!(!cfg.contains_key("proxycommand"));
+
+        edited.jump_host.clear();
+        assert_eq!(edited.network_host(), "internal");
+        assert!(serde_json::to_value(&edited)
+            .unwrap()
+            .get("jump_host")
+            .is_none());
+    }
+
     #[test]
     fn deleting_group_promotes_children_and_preserves_legacy_hosts_and_credentials() {
         let mut store = HostStore::default();
@@ -1167,6 +1426,8 @@ mod tests {
         let copy = store.duplicate_host(&original).unwrap();
         assert_eq!(copy.label, "开发-copy");
         let mut expected = original.clone();
+        assert_ne!(original.chain_key(), copy.chain_key());
+        expected.chain_id = copy.chain_id.clone();
         expected.label = copy.label.clone();
         assert_eq!(copy, expected);
         assert_eq!(

@@ -99,6 +99,7 @@ pub struct Target {
 #[derive(Clone, Debug, Deserialize)]
 pub struct StopResult {
     pub pid: u32,
+    pub token: String,
     pub status: String,
 }
 #[derive(Deserialize)]
@@ -174,32 +175,51 @@ fn session_reusable(result: &anyhow::Result<Response>) -> bool {
 }
 
 fn connect(config: ConfigMap, cancel: &AtomicBool) -> anyhow::Result<Session> {
-    let (session, events) = Session::connect(config)?;
-    let deadline = Instant::now() + Duration::from_secs(25);
-    loop {
-        ensure!(!cancel.load(Ordering::Relaxed), "Monitoring stopped");
-        ensure!(Instant::now() < deadline, "SSH authentication timed out");
-        match events.try_recv() {
-            Ok(SessionEvent::Authenticated) => return Ok(session),
-            Ok(SessionEvent::Banner(_)) => (),
-            Ok(SessionEvent::HostVerify(event)) => {
-                return Err(event.reject_in_background().context(FailureKind::Attention));
+    crate::hosts::connect_background_route(config, |events| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            ensure!(!cancel.load(Ordering::Relaxed), "Monitoring stopped");
+            ensure!(Instant::now() < deadline, "SSH authentication timed out");
+            match events.try_recv() {
+                Ok(SessionEvent::Authenticated) => return Ok(()),
+                Ok(SessionEvent::Banner(_)) => (),
+                Ok(SessionEvent::HostVerify(event)) => {
+                    return Err(event.reject_in_background().context(FailureKind::Attention));
+                }
+                Ok(SessionEvent::Authenticate(_)) => return Err(anyhow::anyhow!("Interactive authentication is required. Save a password / Identity or unlock the key in your SSH agent, then retry.").context(FailureKind::Attention)),
+                Ok(SessionEvent::HostVerificationFailed(e)) => return Err(anyhow::anyhow!("{}", e).context(FailureKind::Attention)),
+                Ok(SessionEvent::Error(e) | SessionEvent::AuthenticationFailed(e)) => bail!("{}", e),
+                Err(smol::channel::TryRecvError::Closed) => bail!("SSH authentication ended"),
+                Err(smol::channel::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(40)),
             }
-            Ok(SessionEvent::Authenticate(_)) => return Err(anyhow::anyhow!("Interactive authentication is required. Save a password / Identity or unlock the key in your SSH agent, then retry.").context(FailureKind::Attention)),
-            Ok(SessionEvent::HostVerificationFailed(e)) => return Err(anyhow::anyhow!("{}", e).context(FailureKind::Attention)),
-            Ok(SessionEvent::Error(e) | SessionEvent::AuthenticationFailed(e)) => bail!("{}", e),
-            Err(smol::channel::TryRecvError::Closed) => bail!("SSH authentication ended"),
-            Err(smol::channel::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(40)),
         }
-    }
+    })
 }
-fn execute(session: &Session, command: &str, cancel: &AtomicBool) -> anyhow::Result<Response> {
-    let exec = smol::block_on(smol::future::or(session.exec(command, None), async {
+fn execute(
+    session: &Session,
+    targets: Option<&[Target]>,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Response> {
+    let command = command(targets)?;
+    // A stop can run npu-smi twice (30s each) around one 3s grace period.
+    let timeout = if targets.is_some() {
+        Duration::from_secs(80)
+    } else {
+        COLLECT_TIMEOUT
+    };
+    let exec = smol::block_on(smol::future::or(session.exec(&command, None), async {
         smol::Timer::after(Duration::from_secs(15)).await;
         bail!("SSH exec timed out")
     }))
     .context(FailureKind::Connection)?;
-    collect_output(exec.stdin, exec.stdout, exec.stderr, exec.child, cancel)
+    collect_output(
+        exec.stdin,
+        exec.stdout,
+        exec.stderr,
+        exec.child,
+        cancel,
+        timeout,
+    )
 }
 
 fn collect_output(
@@ -208,13 +228,14 @@ fn collect_output(
     mut stderr: FileDescriptor,
     mut child: impl Child,
     cancel: &AtomicBool,
+    timeout: Duration,
 ) -> anyhow::Result<Response> {
     // Keep stdin alive until output and exit status have been collected.
     // SessionInner treats local stdin EOF as channel.close(), not SSH send_eof().
     // The python -c collector never reads stdin, so no half-close is needed here.
     stdout.set_non_blocking(true)?;
     stderr.set_non_blocking(true)?;
-    let deadline = Instant::now() + COLLECT_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let mut out = Vec::new();
     let mut err = Vec::new();
     let mut eof = [false; 2];
@@ -319,6 +340,29 @@ impl Entry {
             next: Instant::now(),
         }
     }
+    fn verified_stop_targets(&mut self, targets: Vec<Target>) -> Vec<Target> {
+        targets
+            .into_iter()
+            .filter(|target| {
+                let verified = self.snapshot.as_ref().is_some_and(|s| {
+                    s.processes_available
+                        && s.processes.iter().any(|p| {
+                            p.pid == target.pid && p.token == target.token && p.controllable
+                        })
+                });
+                if !verified {
+                    self.results.push(StopResult {
+                        pid: target.pid,
+                        token: target.token.clone(),
+                        status: "Process changed, left the NPU or cannot be controlled; skipped"
+                            .into(),
+                    });
+                }
+                verified
+            })
+            .collect()
+    }
+
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
@@ -409,8 +453,11 @@ impl Entry {
                 if let Some(s) = r.snapshot {
                     if s.processes_available {
                         for result in &mut self.results {
-                            if result.status == "Exit requested; waiting for process"
-                                && !s.processes.iter().any(|p| p.pid == result.pid)
+                            if result.status == "SIGKILL sent; waiting for process"
+                                && !s.processes.iter().any(|p| {
+                                    p.pid == result.pid
+                                        && (p.token.is_empty() || p.token == result.token)
+                                })
                             {
                                 result.status = "No longer reported by NPU".into();
                             }
@@ -421,7 +468,7 @@ impl Entry {
                     self.refresh_pending = false;
                 }
                 if let Some(r) = r.results {
-                    self.results = r;
+                    self.results.extend(r);
                 }
                 self.error.clear();
                 self.failure = None;
@@ -430,7 +477,7 @@ impl Entry {
                 let waiting = self
                     .results
                     .iter()
-                    .any(|r| r.status == "Exit requested; waiting for process");
+                    .any(|r| r.status == "SIGKILL sent; waiting for process");
                 let delay = if stopping {
                     0
                 } else if self.settle_samples > 0 && waiting {
@@ -445,6 +492,9 @@ impl Entry {
             Err(err) => {
                 if stopping {
                     self.action_error = format!("Process request was not confirmed: {err:#}. Only sampling will retry; the process request will not be sent again.");
+                } else if self.pending_stop.is_some() {
+                    self.action_error =
+                        format!("Process request was cancelled before sending: {err:#}");
                 }
                 self.failed(err, now);
                 if stopping && self.retryable {
@@ -468,7 +518,7 @@ impl Entry {
                 } else {
                     connect(config, &cancel)?
                 };
-                let r = execute(&s, &command(targets.as_deref())?, &cancel);
+                let r = execute(&s, targets.as_deref(), &cancel);
                 if session_reusable(&r) {
                     session = Some(s);
                 }
@@ -664,18 +714,13 @@ impl Monitor {
             }
             if !e.busy() {
                 if let Some(targets) = e.pending_stop.take() {
-                    let verified = e.snapshot.as_ref().is_some_and(|s| {
-                        targets.iter().all(|t| {
-                            s.processes
-                                .iter()
-                                .any(|p| p.pid == t.pid && p.token == t.token && p.controllable)
-                        })
-                    });
-                    if !e.paused && e.error.is_empty() && e.session.is_some() && verified {
+                    let targets = e.verified_stop_targets(targets);
+                    if !e.paused && e.error.is_empty() && e.session.is_some() && !targets.is_empty()
+                    {
                         e.spawn(ConfigMap::default(), Some(targets));
                     } else {
                         e.stopping = false;
-                        e.error =
+                        e.action_error =
                             "Process or connection changed before execution; request cancelled."
                                 .into();
                     }
@@ -711,21 +756,14 @@ impl Monitor {
             e.live(),
             "Resume sampling and wait for current data before retrying."
         );
-        let s = e.snapshot.as_ref().context("No sample")?;
-        ensure!(
-            !targets.is_empty()
-                && targets.iter().all(|t| s
-                    .processes
-                    .iter()
-                    .any(|p| p.pid == t.pid && p.token == t.token && p.controllable)),
-            "Process changed or permission unavailable. Refresh before retrying."
-        );
         ensure!(
             e.session.is_some() || e.busy(),
             "SSH connection is unavailable"
         );
         e.results.clear();
         e.action_error.clear();
+        let targets = e.verified_stop_targets(targets);
+        ensure!(!targets.is_empty(), "No confirmed process is still available to stop. Refresh and review the current processes.");
         if e.busy() {
             e.pending_stop = Some(targets);
             e.stopping = true;
@@ -736,6 +774,9 @@ impl Monitor {
     }
 }
 pub fn same_host(a: &Host, b: &Host) -> bool {
+    if !a.chain_id.is_empty() || !b.chain_id.is_empty() {
+        return a.chain_key() == b.chain_key();
+    }
     a.label == b.label && a.address == b.address && a.port == b.port && a.username == b.username
 }
 
@@ -796,6 +837,7 @@ mod tests {
                 status: portable_pty::ExitStatus::with_exit_code(exit),
             },
             &AtomicBool::new(false),
+            COLLECT_TIMEOUT,
         )
     }
     #[test]
@@ -974,7 +1016,25 @@ mod tests {
             panic!("cancelled stop must not reconnect")
         });
         assert!(!m.entries[0].stopping);
-        assert!(m.entries[0].error.contains("cancelled"));
+        assert!(m.entries[0].action_error.contains("cancelled"));
+    }
+    #[test]
+    fn stale_member_does_not_cancel_the_remaining_batch() {
+        let mut e = Entry::new(Host::default());
+        e.snapshot = Some(fixture());
+        let verified = e.verified_stop_targets(vec![
+            Target {
+                pid: 22,
+                token: "gone".into(),
+            },
+            Target {
+                pid: 21,
+                token: "boot:4".into(),
+            },
+        ]);
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].pid, 21);
+        assert_eq!(e.results[0].pid, 22);
     }
     #[test]
     fn dropping_entry_cancels_outstanding_work() {
@@ -1176,7 +1236,8 @@ mod tests {
                     snapshot: None,
                     results: Some(vec![StopResult {
                         pid: 21,
-                        status: "Exit requested; waiting for process".into(),
+                        token: "boot:4".into(),
+                        status: "SIGKILL sent; waiting for process".into(),
                     }]),
                     error: None,
                 }),

@@ -56,7 +56,7 @@ impl ConnectionDiagnostics {
                 "host": config.get("hostname"),
                 "configured_port": config.get("port").and_then(|v| v.parse::<u16>().ok()).unwrap_or(22),
                 "backend": config.get("wezterm_ssh_backend"),
-                "proxy": config.get("proxycommand").is_some_and(|v| v != "none"),
+                "proxy": config.contains_key(crate::jump_host::CONFIG_KEY) || config.get("proxycommand").is_some_and(|v| v != "none"),
                 "keepalive_interval_seconds": config.get("serveraliveinterval").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0),
                 "keepalive_mode": "not_started",
                 "local_address": null, "local_port": null,

@@ -42,9 +42,7 @@ impl AppView {
                         })),
                 )
                 .child(
-                    self.button("monitor-remove-missing", "Remove monitor")
-                        .bg(self.c(self.col().card))
-                        .border_0()
+                    self.danger_button("monitor-remove-missing", "Remove monitor")
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.confirm = Some(Confirm::RemoveMonitor(id));
                             cx.notify();
@@ -62,7 +60,7 @@ impl AppView {
                 );
             }
             actions = actions.child(
-                self.action_button(
+                self.icon_label_button(
                     "monitor-retry-state",
                     if problem == Issue::Collector {
                         "Retry collection"
@@ -108,7 +106,7 @@ impl AppView {
             })
             .child(actions)
             .child(
-                self.action_button(
+                self.icon_label_button(
                     "monitor-technical-toggle",
                     "Technical details",
                     if self.monitor_technical {
@@ -130,7 +128,8 @@ impl AppView {
                 div()
                     .p_3()
                     .rounded_md()
-                    .bg(self.c(self.col().field))
+                    .bg(self.c(self.col().code_bg))
+                    .font_family("JetBrains Mono")
                     .text_size(px(12.))
                     .text_color(self.c(self.col().muted))
                     .child(e.error.clone()),
@@ -162,9 +161,52 @@ impl AppView {
             .into_any_element()
     }
 
+    fn monitor_color(&self, entry: &monitor::Entry) -> &'static str {
+        if !entry.error.is_empty() {
+            self.col().red
+        } else if entry.live() {
+            self.col().green
+        } else {
+            self.col().muted
+        }
+    }
+    fn command_block(&self, command: &str) -> Div {
+        let command = if command.is_empty() {
+            "Command unavailable"
+        } else {
+            command
+        };
+        let mut start = 0;
+        let highlights = command
+            .split_inclusive(char::is_whitespace)
+            .filter_map(|part| {
+                let offset = start;
+                start += part.len();
+                let word = part.trim_end();
+                word.starts_with('-').then(|| {
+                    (
+                        offset..offset + word.len(),
+                        HighlightStyle {
+                            color: Some(self.c(self.col().accent)),
+                            ..Default::default()
+                        },
+                    )
+                })
+            });
+        div()
+            .min_w_0()
+            .p_3()
+            .rounded(px(8.))
+            .bg(self.c(self.col().code_bg))
+            .border_1()
+            .border_color(self.c(self.col().line))
+            .font_family("JetBrains Mono")
+            .text_size(px(11.5))
+            .child(StyledText::new(command.to_owned()).with_highlights(highlights))
+    }
     fn monitor_bar(&self, value: Option<f64>) -> Div {
         div()
-            .h(px(4.))
+            .h(px(5.))
             .rounded_full()
             .bg(self.c(self.col().line))
             .child(
@@ -172,19 +214,17 @@ impl AppView {
                     .h_full()
                     .w(relative((value.unwrap_or(0.) / 100.).clamp(0., 1.) as f32))
                     .rounded_full()
-                    .bg(self.c(self.col().accent)),
+                    .bg(self.c(match value {
+                        Some(v) if v >= 80. => self.col().red,
+                        Some(v) if v >= 60. => self.col().amber,
+                        _ => self.col().accent,
+                    })),
             )
     }
     fn monitor_status(&self, e: &monitor::Entry) -> Div {
         div()
             .text_size(px(12.))
-            .text_color(self.c(if !e.error.is_empty() {
-                self.col().red
-            } else if e.live() {
-                self.col().green
-            } else {
-                self.col().muted
-            }))
+            .text_color(self.c(self.monitor_color(e)))
             .child(e.status().to_owned())
     }
     pub(super) fn toggle_monitor_sampling(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -224,14 +264,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = can_stop(&self.monitor.entries[id], &ps);
-        self.button(key, label)
-            .when(!enabled, |d| d.opacity(0.45))
-            .when(enabled, |d| {
-                d.hover(|d| {
-                    d.bg(self.c(self.col().soft))
-                        .text_color(self.c(self.col().red))
-                })
-            })
+        self.danger_button(key, label)
+            .when(!enabled, |d| d.opacity(0.45).cursor_default())
             .on_click(cx.listener(move |s, _, _, cx| {
                 cx.stop_propagation();
                 if enabled && s.monitor.entries.get(id).is_some_and(|e| can_stop(e, &ps)) {
@@ -253,7 +287,7 @@ impl AppView {
         let inspect = selected.is_some_and(|(_, card, _)| card.is_some());
         let beside = inspect && width >= 850.;
         let inspector_width = (width * 0.45).clamp(330., 490.);
-        let gutter = Self::tool_gutter(w);
+
         let resource_width = if beside {
             width - inspector_width
         } else {
@@ -315,13 +349,26 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(self.title(e.host.label.clone()))
-                                .child(self.muted(format!(
-                                    "{}@{} · {}",
-                                    e.host.username,
-                                    e.host.endpoint(),
-                                    self.store.group_path(&e.host.group_id)
-                                ))),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(self.status_dot(self.monitor_color(e)))
+                                        .child(self.title(e.host.label.clone())),
+                                )
+                                .child(self.mono({
+                                    let mut address = e.host.endpoint();
+                                    if !e.host.username.is_empty() {
+                                        address = format!("{}@{address}", e.host.username);
+                                    }
+                                    let group =
+                                        self.store.group_path(self.store.host_group_id(&e.host));
+                                    if !group.is_empty() {
+                                        address.push_str(&format!(" · {group}"));
+                                    }
+                                    address
+                                })),
                         )
                         .when(e.error.is_empty(), |d| d.child(self.monitor_action(id, cx)))
                         .when(!e.error.is_empty(), |d| {
@@ -362,15 +409,15 @@ impl AppView {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap_5()
+                        .gap_2()
                         .child(self.monitor_status(e))
-                        .child(self.muted(format!(
-                            "{} NPU / {} Die",
+                        .child(self.badge(format!(
+                            "{} NPU · {} Die",
                             snapshot.cards().len(),
                             snapshot.dies.len()
                         )))
-                        .child(self.muted(per_die))
-                        .child(self.muted(if e.paused {
+                        .child(self.badge(per_die))
+                        .child(self.badge(if e.paused {
                             "Snapshot · paused".into()
                         } else {
                             format!("Every {}s", self.monitor.interval)
@@ -379,6 +426,37 @@ impl AppView {
             }
             if !e.error.is_empty() {
                 body = body.child(self.monitor_problem(id, cx));
+            }
+            if !e.results.is_empty() {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Last process action"),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .child(
+                                    div()
+                                        .id("monitor-stop-results")
+                                        .max_h(px(150.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.scrollers["monitor-stop-results"])
+                                        .children(e.results.iter().map(|r| {
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_family("JetBrains Mono")
+                                                .child(format!("PID {} · {}", r.pid, r.status))
+                                        })),
+                                )
+                                .vertical_scrollbar(&self.scrollers["monitor-stop-results"]),
+                        ),
+                );
             }
             if e.error.is_empty() {
                 if let Some(snapshot) = &e.snapshot {
@@ -413,73 +491,99 @@ impl AppView {
                     .child(self.notice("Process action needs attention", e.action_error.clone()));
             }
         } else {
-            header =
-                header.child(self.title("Monitor")).child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(self.add_button("monitor-add", "Add hosts").on_click(
-                            cx.listener(|s, _, w, cx| s.open_form(FormKind::Monitor, w, cx)),
-                        ))
-                        .child(self.interval_button().on_click(cx.listener(
-                            |s, e: &ClickEvent, _, cx| {
-                                s.menu = Some((MenuKind::MonitorInterval, e.position()));
-                                cx.notify();
-                            },
-                        ))),
-                );
-            body = body
+            let entries = &self.monitor.entries;
+            let collecting = entries
+                .iter()
+                .filter(|e| e.status() == "Collecting")
+                .count();
+            let paused = entries.iter().filter(|e| e.paused).count();
+            let unavailable = entries
+                .iter()
+                .filter(|e| !e.paused && !e.error.is_empty())
+                .count();
+            let samples: Vec<_> = entries
+                .iter()
+                .filter(|e| !e.paused && e.error.is_empty())
+                .filter_map(|e| e.snapshot.as_ref())
+                .collect();
+            let npus: usize = samples.iter().map(|s| s.cards().len()).sum();
+            let totals = metrics(
+                &samples
+                    .iter()
+                    .flat_map(|s| s.dies.iter())
+                    .collect::<Vec<_>>(),
+            );
+            let hbm = totals
+                .used
+                .zip(totals.total)
+                .and_then(|(used, total)| (total > 0.).then_some(100. * used / total));
+            let summary = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(self.status_dot(if collecting > 0 {
+                    self.col().green
+                } else {
+                    self.col().muted
+                }))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_5()
-                        .child(self.muted(format!("{} hosts", self.monitor.entries.len())))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(self.c(self.col().green))
-                                .child(format!(
-                                    "{} collecting",
-                                    self.monitor
-                                        .entries
-                                        .iter()
-                                        .filter(|e| !e.paused
-                                            && e.error.is_empty()
-                                            && e.snapshot.is_some())
-                                        .count()
-                                )),
-                        )
-                        .child(self.muted(format!(
-                            "{} paused",
-                            self.monitor.entries.iter().filter(|e| e.paused).count()
-                        )))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(self.c(self.col().red))
-                                .child(format!(
-                                    "{} unavailable",
-                                    self.monitor
-                                        .entries
-                                        .iter()
-                                        .filter(|e| !e.paused && !e.error.is_empty())
-                                        .count()
-                                )),
-                        ),
+                    self.mono(format!("{collecting} Collecting"))
+                        .text_size(px(11.)),
                 )
-                .child(
-                    Self::card_grid(Self::card_columns(width, 396.)).children(
-                        self.monitor
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .map(|(id, _)| self.monitor_host_card(id, cx)),
-                    ),
-                );
+                .when(!samples.is_empty(), |d| {
+                    d.child(
+                        self.mono(format!("· {npus} NPUs · Avg HBM {}", percent(hbm)))
+                            .text_size(px(11.)),
+                    )
+                })
+                .when(paused > 0, |d| {
+                    d.child(
+                        self.mono(format!("· {paused} paused"))
+                            .text_color(self.c(self.col().amber)),
+                    )
+                })
+                .when(unavailable > 0, |d| {
+                    d.child(
+                        self.mono(format!("· {unavailable} unavailable"))
+                            .text_color(self.c(self.col().red)),
+                    )
+                })
+                .px_2()
+                .py(px(2.))
+                .rounded(px(7.))
+                .bg(self.c(self.col().card))
+                .border_1()
+                .border_color(self.c(self.col().line));
+            header = header.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.title("Monitor"))
+                    .child(summary)
+                    .child(div().flex_1())
+                    .child(self.interval_button().on_click(cx.listener(
+                        |s, e: &ClickEvent, _, cx| {
+                            s.menu = Some((MenuKind::MonitorInterval, e.position()));
+                            cx.notify();
+                        },
+                    )))
+                    .child(self.add_button("monitor-add", "Add hosts").on_click(
+                        cx.listener(|s, _, w, cx| s.open_form(FormKind::Monitor, w, cx)),
+                    )),
+            );
+            body = body.child(
+                Self::card_grid(Self::card_columns(width, 280.).min(3)).children(
+                    self.monitor
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(id, _)| self.monitor_host_card(id, cx)),
+                ),
+            );
             if self.monitor.entries.is_empty() && self.monitor.load_error.is_empty() {
                 body = body.child(
                     self.empty_state(
@@ -502,7 +606,6 @@ impl AppView {
             .flex_1()
             .min_h_0()
             .flex()
-            .when(!beside, |d| d.flex_col())
             .child(
                 div()
                     .flex_1()
@@ -514,8 +617,10 @@ impl AppView {
                 d.child(
                     div()
                         .flex_shrink_0()
-                        .when(beside, |d| d.w(px(inspector_width)).h_full())
-                        .when(!beside, |d| d.h(relative(0.52)).w_full().px(px(gutter)))
+                        .w(px(inspector_width))
+                        .max_w_full()
+                        .h_full()
+                        .when(!beside, |d| d.absolute().top_0().right_0().shadow_lg())
                         .child(self.monitor_inspector(cx)),
                 )
             })
@@ -528,38 +633,44 @@ impl AppView {
             .group("monitor-host")
             .w_full()
             .min_w_0()
-            .h(px(148.))
-            .p_4()
-            .rounded_lg()
+            .h(px(104.))
+            .p_3()
+            .rounded(px(10.))
             .bg(self.c(self.col().card))
             .border_1()
             .border_color(self.c(self.col().line))
             .flex()
             .flex_col()
-            .gap_2()
+            .justify_between()
             .cursor_pointer()
-            .hover(|d| d.bg(self.c(self.col().hover)))
+            .hover(|d| {
+                d.bg(self.c(self.col().hover))
+                    .border_color(self.c(self.col().border_strong))
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Icon::new(IconName::SquareTerminal)
-                            .size(px(17.))
-                            .text_color(self.c(self.col().muted)),
-                    )
+                    .child(self.status_dot(self.monitor_color(e)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(e.host.label.clone()),
-                            )
-                            .child(self.muted(e.host.address.clone()).truncate()),
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(e.host.label.clone()),
+                    )
+                    .when_some(
+                        e.snapshot.as_ref().filter(|_| e.error.is_empty()),
+                        |d, s| {
+                            d.child(self.badge(format!(
+                                "{} NPU · {} Die",
+                                s.cards().len(),
+                                s.dies.len()
+                            )))
+                        },
                     )
                     .child(
                         self.icon(("monitor-menu", id), IconName::Ellipsis)
@@ -573,16 +684,17 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .min_w_0()
                     .items_center()
-                    .justify_between()
-                    .child(self.monitor_status(e))
-                    .child(self.muted(if !e.error.is_empty() {
-                        "Connection unavailable".into()
-                    } else if let Some(s) = &e.snapshot {
-                        format!("{} NPU · {} Die", s.cards().len(), s.dies.len())
-                    } else {
-                        "Waiting for SSH".into()
-                    })),
+                    .gap_2()
+                    .child(self.mono(e.host.address.clone()).min_w_0().truncate())
+                    .when_some(
+                        self.store.group(self.store.host_group_id(&e.host)),
+                        |d, g| d.child(self.badge(g.name.clone()).min_w_0().truncate()),
+                    )
+                    .when(e.status() != "Collecting", |d| {
+                        d.child(self.monitor_status(e))
+                    }),
             );
         if let Some(s) = e.snapshot.as_ref().filter(|_| e.error.is_empty()) {
             let m = metrics(&s.dies.iter().collect::<Vec<_>>());
@@ -610,7 +722,8 @@ impl AppView {
                                         .child(self.muted(label))
                                         .child(
                                             div()
-                                                .text_size(px(18.))
+                                                .font_family("JetBrains Mono")
+                                                .text_size(px(14.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(percent(val)),
                                         ),
@@ -655,7 +768,7 @@ impl AppView {
                         .flex_col()
                         .gap_2()
                         .child("SSH connection")
-                        .child(self.muted(e.host.endpoint()))
+                        .child(self.mono(e.host.endpoint()))
                         .child(self.muted(e.status().to_owned()))
                         .when(!e.error.is_empty(), |d| {
                             d.child(self.monitor_problem(id, cx))
@@ -695,6 +808,7 @@ impl AppView {
                 )
             })
             .collect();
+        let total = metrics(&dies);
         let available = s.processes_available;
         let count = ps.len();
         let paused = e.paused;
@@ -725,22 +839,26 @@ impl AppView {
                     .pb_2()
                     .border_b_1()
                     .border_color(self.c(self.col().line))
+                    .items_center()
                     .child(
-                        div()
-                            .w(px(54.))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("NPU {npu}")),
+                        self.mono(format!("NPU {npu}"))
+                            .text_color(self.c(self.col().text))
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(self.muted("HBM · GB").flex_1())
-                    .child(self.muted("AICore").w(px(44.))),
+                    .child(self.badge(if available {
+                        format!("{count} procs")
+                    } else {
+                        "Procs unavailable".into()
+                    }))
+                    .child(div().flex_1())
+                    .child(self.mono(format!("{} / {} GB", gb(total.used), gb(total.total)))),
             )
             .children(dies.into_iter().map(|d| {
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.muted(format!("Die {}", d.die)).w(px(54.)))
+                    .child(self.mono(format!("Die {}", d.die)).w(px(54.)))
                     .child(
                         div().flex_1().min_w_0().child(
                             self.monitor_bar(
@@ -750,8 +868,8 @@ impl AppView {
                             ),
                         ),
                     )
-                    .child(div().text_size(px(12.)).w(px(36.)).child(gb(d.used_mb)))
-                    .child(self.muted(percent(d.core)).w(px(44.)))
+                    .child(self.mono(format!("{} GB", gb(d.used_mb))).w(px(67.)))
+                    .child(self.mono(percent(d.core)).w(px(44.)))
             }))
             .tooltip(move |w, cx| {
                 Tooltip::element({
@@ -760,7 +878,11 @@ impl AppView {
                         div()
                             .w(px(310.))
                             .p_3()
-                            .bg(Colors::color(colors.card))
+                            .bg(Colors::color(colors.elevated))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(Colors::color(colors.border_strong))
+                            .shadow_lg()
                             .text_color(Colors::color(colors.text))
                             .flex()
                             .flex_col()
@@ -774,10 +896,12 @@ impl AppView {
                                 },
                                 if paused { " · Paused" } else { "" }
                             ))
-                            .children(
-                                rows.iter()
-                                    .map(|r| div().text_size(px(12.)).child(r.clone())),
-                            )
+                            .children(rows.iter().map(|r| {
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(12.))
+                                    .child(r.clone())
+                            }))
                             .when(available && count == 0, |d| {
                                 d.child("No running NPU processes")
                             })
@@ -832,34 +956,39 @@ impl AppView {
             let mut dies: Vec<_> = snapshot.dies.iter().filter(|d| d.npu == npu).collect();
             dies.sort_by_key(|d| d.die);
             let filters = std::iter::once(None).chain(dies.iter().map(|d| Some(d.die)));
-            controls = controls.child(div().flex().flex_wrap().gap_2().children(
-                filters.enumerate().map(|(i, filter)| {
-                    self.button(
+            controls = controls.child(self.segments().children(filters.enumerate().map(
+                |(i, filter)| {
+                    self.segment(
                         ("monitor-die-filter", i),
                         filter.map(|d| format!("Die {d}")).unwrap_or("All".into()),
+                        filter == die,
                     )
-                    .when(filter == die, |d| {
-                        d.bg(self.c(self.col().soft))
-                            .text_color(self.c(self.col().accent))
-                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.monitor_detail = Some((id, Some(npu), filter));
                         s.scrollers["monitor-process"].set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     }))
-                }),
-            ));
+                },
+            )));
             let shown: Vec<_> = dies
                 .into_iter()
                 .filter(|d| die.is_none_or(|n| n == d.die))
                 .collect();
             let m = metrics(&shown);
-            controls = controls.child(self.muted(format!(
+            controls = controls.child(self.mono(format!(
                 "HBM {} / {} GB    AICore {}",
                 gb(m.used),
                 gb(m.total),
                 percent(m.core)
             )));
+            controls = controls.child(
+                self.monitor_bar(
+                    m.used
+                        .zip(m.total)
+                        .and_then(|(u, t)| (t > 0.).then_some(u / t * 100.)),
+                )
+                .h(px(4.)),
+            );
             let ps = snapshot.processes(Some(npu), die);
             controls = controls.child(
                 div()
@@ -867,10 +996,10 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(self.muted(if snapshot.processes_available {
-                        format!("Processes · {}", ps.len())
+                    .child(self.section_label(if snapshot.processes_available {
+                        format!("PROCESSES ({})", ps.len())
                     } else {
-                        "Processes · Unavailable".into()
+                        "PROCESSES · UNAVAILABLE".into()
                     }))
                     .child(
                         self.monitor_stop_button(
@@ -947,7 +1076,15 @@ impl AppView {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .child(p.name.clone()),
                                         )
-                                        .child(self.muted(format!("PID {} · {}", p.pid, p.owner))),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .gap_1()
+                                                .child(self.badge(format!("PID {}", p.pid)))
+                                                .child(self.muted(p.owner.clone())),
+                                        ),
                                 )
                                 .child(self.monitor_stop_button(
                                     ("end-process", i),
@@ -957,34 +1094,38 @@ impl AppView {
                                     cx,
                                 )),
                         )
-                        .child(self.muted(format!(
+                        .child(self.mono(format!(
                             "HBM {} GB · selected scope",
                             gb(process_memory(snapshot, p.pid, npu, die))
                         )))
                         .child(
-                            self.action_button(
-                                ("inspect-command", i),
-                                "Command and working directory",
-                                if self.expanded_process == Some((id, p.pid)) {
-                                    IconName::ChevronUp
-                                } else {
-                                    IconName::ChevronDown
-                                },
-                            )
-                            .on_click(cx.listener({
-                                let pid = p.pid;
-                                move |s, _, _, cx| {
-                                    s.expanded_process = if s.expanded_process == Some((id, pid)) {
-                                        None
+                            self.ghost_button(("inspect-command", i), "COMMAND & DIRECTORY")
+                                .justify_start()
+                                .px_0()
+                                .text_size(px(11.))
+                                .child(
+                                    Icon::new(if self.expanded_process == Some((id, p.pid)) {
+                                        IconName::ChevronUp
                                     } else {
-                                        Some((id, pid))
-                                    };
-                                    cx.notify();
-                                }
-                            })),
+                                        IconName::ChevronDown
+                                    })
+                                    .size(px(12.)),
+                                )
+                                .on_click(cx.listener({
+                                    let pid = p.pid;
+                                    move |s, _, _, cx| {
+                                        s.expanded_process =
+                                            if s.expanded_process == Some((id, pid)) {
+                                                None
+                                            } else {
+                                                Some((id, pid))
+                                            };
+                                        cx.notify();
+                                    }
+                                })),
                         )
                         .when(self.expanded_process == Some((id, p.pid)), |d| {
-                            d.child(div().text_size(px(13.)).child(format!(
+                            d.child(self.mono(format!(
                                 "Working directory: {}",
                                 if p.cwd.is_empty() {
                                     "Unavailable"
@@ -992,13 +1133,9 @@ impl AppView {
                                     &p.cwd
                                 }
                             )))
-                            .child(div().text_size(px(13.)).child(if p.command.is_empty() {
-                                "Command unavailable".into()
-                            } else {
-                                p.command.clone()
-                            }))
+                            .child(self.command_block(&p.command))
                         })
-                        .child(self.muted(locations(snapshot, p.pid)))
+                        .child(self.mono(locations(snapshot, p.pid)))
                 }))
                 .child(self.muted("Ending a shared process affects every Die it occupies."));
         } else {
@@ -1020,16 +1157,15 @@ impl AppView {
             .h_full()
             .flex_shrink_0()
             .occlude()
-            .bg(self.c(self.col().bg))
+            .bg(self.c(self.col().side))
             .border_l_1()
-            .border_color(self.c(self.col().line))
+            .border_color(self.c(self.col().border_strong))
             .flex()
             .flex_col()
             .child(
                 div()
                     .px_5()
                     .py_3()
-                    .bg(self.c(self.col().side))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1057,7 +1193,6 @@ impl AppView {
                         .pb_3()
                         .gap_2()
                         .flex_shrink_0()
-                        .bg(self.c(self.col().side))
                         .border_b_1()
                         .border_color(self.c(self.col().line)),
                 )

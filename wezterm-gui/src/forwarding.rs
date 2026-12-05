@@ -188,6 +188,12 @@ struct Entry {
     stable_since: Option<Instant>,
     ownership_file: std::path::PathBuf,
 }
+fn route_host<'a>(cfg: Option<&'a ConfigMap>, host: &'a Host) -> &'a str {
+    cfg.and_then(|c| c.get("termviai_first_hop"))
+        .map(String::as_str)
+        .unwrap_or_else(|| host.network_host())
+}
+
 impl Drop for Entry {
     fn drop(&mut self) {
         if let Some(w) = &self.worker {
@@ -384,7 +390,8 @@ impl Manager {
                 } else {
                     State::Stopped
                 };
-                self.routes.forget(&rule.host.address);
+                self.routes
+                    .forget(route_host(e.pending.as_ref(), &rule.host));
             }
             e.view.rule = rule
         } else {
@@ -433,7 +440,8 @@ impl Manager {
         if let Some(w) = &e.worker {
             w.cancel.store(true, Ordering::Relaxed);
         }
-        self.routes.forget(&e.view.rule.host.address);
+        self.routes
+            .forget(route_host(Some(&cfg), &e.view.rule.host));
         e.cancelled_for_network = false;
         e.waiting_for_trust = None;
         e.pending = Some(cfg);
@@ -559,7 +567,8 @@ impl Manager {
                                 || (s == State::Attention && e.cancelled_for_network) =>
                         {
                             if s == State::WaitingForNetwork {
-                                self.routes.forget(&e.view.rule.host.address);
+                                self.routes
+                                    .forget(route_host(e.pending.as_ref(), &e.view.rule.host));
                                 e.view.retry_at = None;
                             }
                             e.view.state = s;
@@ -675,45 +684,48 @@ fn entry_at(rule: Rule, data_path: &std::path::Path) -> Entry {
 pub fn connection_config(host: &Host, store: &HostStore) -> anyhow::Result<ConfigMap> {
     let mut h = host.clone();
     h.resolve_identity(store)?;
-    // Config::new supplies defaults, but intentionally never loads config files.
-    let mut cfg = wezterm_ssh::Config::new().for_host(&h.address);
-    cfg.insert(
-        wezterm_ssh::known_hosts::CONFIG_KEY.into(),
-        HostStore::known_hosts_path().to_string_lossy().into_owned(),
-    );
-    cfg.insert("termviai_no_ssh_config".into(), "yes".into());
-    cfg.insert("hostname".into(), h.address.clone());
-    cfg.insert("port".into(), h.port.to_string());
-    if !h.username.is_empty() {
-        cfg.insert("user".into(), h.username.clone());
-    }
-    cfg.insert("wezterm_ssh_backend".into(), "libssh".into());
-    cfg.insert("connecttimeout".into(), "10".into());
-    cfg.insert("serveraliveinterval".into(), "15".into());
-    let mode = match h.authentication {
-        Some(crate::hosts::Authentication::Key) => "key",
-        Some(crate::hosts::Authentication::Password) => "password",
-        Some(crate::hosts::Authentication::Identity) => "identity",
-        None => "",
-    };
-    if !mode.is_empty() {
-        cfg.insert("termviai_auth_mode".into(), mode.into());
-    }
-    if !h.identity_file.is_empty() {
+    store.background_config(&h, |h| {
+        // Config::new supplies defaults, but intentionally never loads config files.
+        let mut cfg = wezterm_ssh::Config::new().for_host(&h.address);
         cfg.insert(
-            if mode == "key" {
-                "termviai_identity_file"
-            } else {
-                "identityfile"
-            }
-            .into(),
-            h.identity_file.clone(),
+            wezterm_ssh::known_hosts::CONFIG_KEY.into(),
+            HostStore::known_hosts_path().to_string_lossy().into_owned(),
         );
-    }
-    if !h.credential_ref().is_empty() {
-        cfg.insert("termviai_credential".into(), h.credential_ref().into());
-    }
-    Ok(cfg)
+        cfg.insert("termviai_no_ssh_config".into(), "yes".into());
+        cfg.insert("hostname".into(), h.address.clone());
+        cfg.insert("port".into(), h.port.to_string());
+        if !h.username.is_empty() {
+            cfg.insert("user".into(), h.username.clone());
+        }
+        cfg.insert("wezterm_ssh_backend".into(), "libssh".into());
+        cfg.insert("connecttimeout".into(), "10".into());
+        cfg.insert("serveraliveinterval".into(), "15".into());
+        let mode = match h.authentication {
+            Some(crate::hosts::Authentication::Key) => "key",
+            Some(crate::hosts::Authentication::Password) => "password",
+            Some(crate::hosts::Authentication::Identity) => "identity",
+            None => "",
+        };
+        if !mode.is_empty() {
+            cfg.insert("termviai_auth_mode".into(), mode.into());
+        }
+        if !h.identity_file.is_empty() {
+            cfg.insert(
+                if mode == "key" {
+                    "termviai_identity_file"
+                } else {
+                    "identityfile"
+                }
+                .into(),
+                h.identity_file.clone(),
+            );
+        }
+        if !h.credential_ref().is_empty() {
+            cfg.insert("termviai_credential".into(), h.credential_ref().into());
+        }
+        h.configure_jump_host(&mut cfg)?;
+        Ok(cfg)
+    })
 }
 #[derive(Debug, thiserror::Error)]
 #[error("Authentication or host verification requires attention")]
@@ -727,7 +739,18 @@ fn connect(
     events: Option<&mpsc::Sender<Event>>,
 ) -> anyhow::Result<Session> {
     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-    if let Some(host) = cfg.get("hostname") {
+    let jump = cfg
+        .get(wezterm_ssh::jump_host::CONFIG_KEY)
+        .map(|v| wezterm_ssh::jump_host::JumpHost::parse(v))
+        .transpose()?;
+    if let Some(host) = cfg
+        .get("termviai_first_hop")
+        .map(String::as_str)
+        .or_else(|| {
+            jump.map(|j| j.address)
+                .or_else(|| cfg.get("hostname").map(String::as_str))
+        })
+    {
         if wezterm_ssh::forward_network::path_to(host) == NetworkPath::Offline {
             return Err(NoNetworkPath.into());
         }
@@ -736,13 +759,13 @@ fn connect(
     if let Some(tx) = events {
         let _ = tx.send(Event::Attempted(std::time::SystemTime::now()));
     }
-    let (session, events) = Session::connect(cfg)?;
-    let until = Instant::now() + Duration::from_secs(25);
-    loop {
-        ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-        ensure!(Instant::now() < until, "SSH authentication timed out");
-        match events.try_recv() {
-            Ok(SessionEvent::Authenticated) => return Ok(session),
+    crate::hosts::connect_background_route(cfg, |events| {
+        let until = Instant::now() + Duration::from_secs(25);
+        loop {
+            ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+            ensure!(Instant::now() < until, "SSH authentication timed out");
+            match events.try_recv() {
+            Ok(SessionEvent::Authenticated) => return Ok(()),
             Ok(SessionEvent::Banner(_)) => (),
             Ok(SessionEvent::HostVerify(request)) => {
                 return Err(request.reject_in_background().context(Attention));
@@ -754,7 +777,8 @@ fn connect(
             Err(smol::channel::TryRecvError::Closed) => anyhow::bail!("SSH connection closed"),
             Err(smol::channel::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(25)),
         }
-    }
+        }
+    })
 }
 fn retry_delay(attempt: usize) -> Duration {
     const SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
@@ -904,7 +928,7 @@ fn schedule(
             e.view.error.clear();
             e.view.attempt = 0;
         }
-        let route = path(&e.view.rule.host.address);
+        let route = path(route_host(e.pending.as_ref(), &e.view.rule.host));
         if route == Some(NetworkPath::Offline) {
             if let Some(w) = &e.worker {
                 if !w.cancel.load(Ordering::Relaxed) {

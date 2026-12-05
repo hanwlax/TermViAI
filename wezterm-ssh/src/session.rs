@@ -59,6 +59,7 @@ pub(crate) enum SessionRequest {
     Exec(Exec, Sender<anyhow::Result<ExecResult>>),
     Sftp(SftpRequest),
     SignalChannel(SignalChannel),
+    DirectTcp(String, u16, Sender<anyhow::Result<FileDescriptor>>),
     SessionDropped,
     RemoteForward(crate::RemoteForward, Sender<anyhow::Result<()>>),
 }
@@ -110,6 +111,41 @@ impl Session {
     }
 
     pub fn connect(config: ConfigMap) -> anyhow::Result<(Self, Receiver<SessionEvent>)> {
+        Self::connect_via(config, None)
+    }
+
+    /// Authenticate the destination over a fresh direct-tcpip channel on the
+    /// previous SSH session. The transport thread retains its upstream handle.
+    pub fn connect_via(
+        mut config: ConfigMap,
+        upstream: Option<&Session>,
+    ) -> anyhow::Result<(Self, Receiver<SessionEvent>)> {
+        let tunnel = if let Some(previous) = upstream {
+            let hostname = config
+                .get("hostname")
+                .ok_or_else(|| anyhow::anyhow!("Missing target hostname"))?
+                .clone();
+            let port = config
+                .get("port")
+                .ok_or_else(|| anyhow::anyhow!("Missing target port"))?
+                .parse()?;
+            anyhow::ensure!(
+                !config.contains_key(crate::jump_host::CONFIG_KEY),
+                "Remove the legacy jump host before chaining this node"
+            );
+            config.remove("proxycommand");
+            config.insert("termviai_no_ssh_config".into(), "yes".into());
+            let (tx, rx) = bounded(1);
+            smol::block_on(
+                previous
+                    .tx
+                    .send(SessionRequest::DirectTcp(hostname, port, tx)),
+            )?;
+            Some(rx.recv_blocking()??)
+        } else {
+            None
+        };
+        let upstream = upstream.cloned();
         let (tx_event, rx_event) = bounded(8);
         let (tx_req, rx_req) = bounded(8);
         let (mut sender_write, mut sender_read) = socketpair()?;
@@ -135,6 +171,7 @@ impl Session {
 
         let mut inner = SessionInner {
             config,
+            tunnel,
             tx_event,
             rx_req,
             channels: HashMap::new(),
@@ -149,7 +186,10 @@ impl Session {
             keep_alive,
             diagnostics: diagnostics.clone(),
         };
-        std::thread::spawn(move || inner.run());
+        std::thread::spawn(move || {
+            inner.run();
+            drop(upstream);
+        });
         let mut session = Self::from_sender(session_sender);
         session.diagnostics = diagnostics;
         Ok((session, rx_event))

@@ -565,7 +565,17 @@ enum RecentReference {
     Unresolved(String),
 }
 
-fn recent_key(host: &Host, library: &HostStore) -> (String, u16, RecentReference, RecentReference) {
+fn recent_key(
+    host: &Host,
+    library: &HostStore,
+) -> (
+    String,
+    u16,
+    RecentReference,
+    RecentReference,
+    Vec<String>,
+    String,
+) {
     let uses_identity = !host.identity_id.is_empty()
         && !matches!(
             host.authentication,
@@ -596,7 +606,14 @@ fn recent_key(host: &Host, library: &HostStore) -> (String, u16, RecentReference
     } else {
         RecentReference::Value(host.identity_file.trim().into())
     };
-    (normalized_address(host), host.port, username, key)
+    (
+        normalized_address(host),
+        host.port,
+        username,
+        key,
+        host.chain.clone(),
+        host.jump_host.clone(),
+    )
 }
 
 #[cfg(test)]
@@ -721,6 +738,14 @@ mod tests {
             host("alice@server"),
             host("root@server:2222"),
             host("root@other"),
+            Host {
+                chain: vec!["gateway".into()],
+                ..root.clone()
+            },
+            Host {
+                jump_host: "gateway".into(),
+                ..root.clone()
+            },
             Host {
                 identity_file: "/private/key".into(),
                 ..root.clone()

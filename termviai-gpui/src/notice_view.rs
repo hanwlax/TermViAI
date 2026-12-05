@@ -198,7 +198,7 @@ impl NoticeView {
         let html = termviai_gpui::terminal_notifications::literal_text_html(text);
         TextView::html(id, html, w, cx)
             .selectable(true)
-            .font_family(if mono { "Consolas" } else { "Segoe UI" })
+            .when(mono, |v| v.font_family("JetBrains Mono"))
             .text_size(px(if mono { 12. } else { 13. }))
             .style(TextViewStyle::default().paragraph_gap(rems(0.)))
     }
@@ -276,14 +276,14 @@ impl NoticeView {
                     })),
                 );
                 if raw {
-                    message =
-                        message.child(div().p_2().rounded_md().bg(self.c(c.bg)).child(self.text(
-                            ("notice-raw", id),
-                            &item.original,
-                            true,
-                            w,
-                            cx,
-                        )));
+                    message = message.child(
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .font_family("JetBrains Mono")
+                            .bg(self.c(c.code_bg))
+                            .child(self.text(("notice-raw", id), &item.original, true, w, cx)),
+                    );
                 }
             }
             content = content.child(message);
@@ -395,10 +395,10 @@ impl Render for NoticeView {
                 .min_h_0()
                 .rounded_lg()
                 .border_1()
-                .border_color(self.c(c.line))
-                .bg(self.c(c.card))
+                .border_color(self.c(c.border_strong))
+                .bg(self.c(c.elevated))
                 .text_color(self.c(c.text))
-                .font_family("Segoe UI")
+                .when(cfg!(windows), |d| d.font_family("Segoe UI"))
                 .text_size(px(13.))
                 .shadow_lg()
                 .occlude()

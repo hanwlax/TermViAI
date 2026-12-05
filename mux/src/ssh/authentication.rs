@@ -26,6 +26,9 @@ pub enum Phase {
 #[derive(Clone, Debug)]
 pub struct View {
     pub phase: Phase,
+    pub hop: usize,
+    pub retry_hop: bool,
+    pub accepted_retries: Vec<usize>,
     pub host_key_changed: bool,
     pub label: String,
     pub error: String,
@@ -39,6 +42,7 @@ pub enum Command {
     Retry(Candidate),
     Answers(Vec<String>),
     Trust(bool),
+    RetryHop,
     Cancel,
 }
 #[derive(Debug)]
@@ -54,6 +58,9 @@ impl Control {
         Arc::new(Self {
             view: Mutex::new(View {
                 phase: Phase::Trying,
+                hop: 0,
+                retry_hop: false,
+                accepted_retries: Vec::new(),
                 host_key_changed: false,
                 label: String::new(),
                 error: String::new(),
@@ -66,6 +73,9 @@ impl Control {
             rx,
             cancelled: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+    pub fn phase(&self) -> Phase {
+        self.view.lock().unwrap().phase
     }
     pub fn view(&self) -> View {
         self.view.lock().unwrap().clone()
@@ -86,6 +96,52 @@ impl Control {
             v.phase = Phase::Trying;
             v.revision += 1;
         }
+        Ok(())
+    }
+    pub fn begin_hop(&self, index: usize) {
+        let mut view = self.view.lock().unwrap();
+        view.hop = index;
+        view.retry_hop = false;
+        view.authenticated = false;
+        view.phase = Phase::Trying;
+        view.label.clear();
+        view.accepted_retries.retain(|hop| *hop != index);
+        view.error.clear();
+        view.prompts.clear();
+        view.revision += 1;
+    }
+
+    pub fn respond(&self, revision: u64, command: Command) -> anyhow::Result<()> {
+        let mut view = self.view.lock().unwrap();
+        anyhow::ensure!(
+            view.revision == revision
+                && match &command {
+                    Command::Answers(_) => view.phase == Phase::Challenge,
+                    Command::Retry(_) => view.phase == Phase::Waiting,
+                    Command::RetryHop => view.retry_hop && view.phase == Phase::Failed,
+                    _ => false,
+                },
+            "SSH request changed. Review the current node."
+        );
+        self.send(command)?;
+        view.phase = Phase::Trying;
+        view.retry_hop = false;
+        view.revision += 1;
+        Ok(())
+    }
+
+    pub fn wait_for_hop_retry(&self, error: String) -> anyhow::Result<()> {
+        {
+            let mut view = self.view.lock().unwrap();
+            view.phase = Phase::Failed;
+            view.retry_hop = true;
+            view.error = error;
+            view.revision += 1;
+        }
+        anyhow::ensure!(
+            matches!(self.wait()?, Command::RetryHop),
+            "Connection closed"
+        );
         Ok(())
     }
     pub fn cancel(&self) {
@@ -147,19 +203,20 @@ impl Control {
 pub fn connect(control: &Control, candidates: Vec<Candidate>) -> anyhow::Result<Session> {
     connect_with(control, candidates, Session::connect)
 }
-fn connect_with<S>(
+pub fn connect_with<S>(
     control: &Control,
     candidates: Vec<Candidate>,
     mut start: impl FnMut(ConfigMap) -> anyhow::Result<(S, smol::channel::Receiver<SessionEvent>)>,
 ) -> anyhow::Result<S> {
     let mut queue: VecDeque<_> = candidates.into();
     let mut interactive = false;
+    let mut last_failure = String::new();
     loop {
         control.check_cancelled()?;
         let candidate = if let Some(c) = queue.pop_front() {
             c
         } else {
-            control.update(Phase::Waiting, String::new());
+            control.update(Phase::Waiting, std::mem::take(&mut last_failure));
             loop {
                 match control.wait()? {
                     Command::Retry(c) => {
@@ -178,6 +235,7 @@ fn connect_with<S>(
         control.update(Phase::Trying, String::new());
         if let Some(error) = candidate.error {
             control.log(format!("{}: {error}", candidate.label));
+            last_failure = error;
             continue;
         }
         let (session, events) = start(candidate.config)?;
@@ -231,6 +289,10 @@ fn connect_with<S>(
                 SessionEvent::Authenticated => {
                     control.log(format!("{}: accepted", candidate.label));
                     let mut v = control.view.lock().unwrap();
+                    if interactive {
+                        let hop = v.hop;
+                        v.accepted_retries.push(hop);
+                    }
                     v.authenticated = true;
                     v.phase = Phase::Opening;
                     v.revision += 1;
@@ -243,6 +305,7 @@ fn connect_with<S>(
         {
             let error = failure;
             control.log(format!("{}: {error}", candidate.label));
+            last_failure = error.clone();
             if interactive {
                 control.update(Phase::Waiting, error);
                 // Keep the error visible while awaiting another explicit attempt.
@@ -389,9 +452,20 @@ mod flow_tests {
         }
         assert_eq!(c.view().logs.len(), 3);
         assert!(!c.view().authenticated);
-        c.send(Command::Retry(candidate("replacement"))).unwrap();
+        let revision = c.view().revision;
+        assert!(c
+            .respond(revision - 1, Command::Retry(candidate("stale")))
+            .is_err());
+        c.respond(revision, Command::Retry(candidate("replacement")))
+            .unwrap();
+        assert!(c
+            .respond(revision, Command::Retry(candidate("duplicate")))
+            .is_err());
         assert_eq!(thread.join().unwrap().unwrap(), "replacement");
         assert!(c.view().authenticated);
+        c.begin_hop(1);
+        assert_eq!(c.view().accepted_retries, vec![0]);
+        assert!(!c.view().authenticated);
     }
 }
 

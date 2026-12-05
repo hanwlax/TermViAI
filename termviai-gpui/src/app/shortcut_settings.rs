@@ -286,7 +286,7 @@ impl AppView {
                                     .size(px(16.))
                                     .text_color(self.c(self.col().muted)),
                             )
-                            .child(section),
+                            .child(self.section_label(section.to_uppercase())),
                     )
                     .child(rows);
                 body = body.child(if section == "Terminal clipboard" {
@@ -379,7 +379,10 @@ impl AppView {
                     .rounded_md()
                     .border_1()
                     .border_color(self.c(self.col().line))
-                    .bg(self.c(self.col().soft))
+                    .bg(self.c(self.col().field))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(11.5))
+                    .border_color(self.c(self.col().border_strong))
                     .child(key)
             }))
             .child(

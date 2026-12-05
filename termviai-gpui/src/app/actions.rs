@@ -101,7 +101,9 @@ impl AppView {
             &notices,
             |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
                 if let Some(p) = s.panes.get_mut(&e.0) {
-                    p.save_attempted = false;
+                    for pending in p.pending.values_mut() {
+                        pending.attempted = false;
+                    }
                 }
             },
         )
@@ -114,8 +116,8 @@ impl AppView {
                 view,
                 notices,
                 form: None,
-                pending: None,
-                save_attempted: false,
+                pending: BTreeMap::new(),
+                show_auth_logs: false,
                 error: String::new(),
                 recorded: false,
                 auth_revision: 0,
@@ -270,8 +272,10 @@ impl AppView {
                 pane.auth_revision = view.revision;
                 changed = true;
             }
-            if view.authenticated && pane.pending.is_some() && !pane.save_attempted {
-                saves.push(id);
+            for (&hop, pending) in &pane.pending {
+                if !pending.attempted && view.accepted_retries.contains(&hop) {
+                    saves.push((id, hop));
+                }
             }
             if pane.session.online() && !pane.recorded {
                 pane.recorded = true;
@@ -284,8 +288,8 @@ impl AppView {
         if ring && self.settings.bell() {
             session::ring_bell();
         }
-        for id in saves {
-            if let Err(e) = self.save_auth(id) {
+        for (id, hop) in saves {
+            if let Err(e) = self.save_auth(id, hop) {
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.error = format!("Connected; authentication not saved: {e:#}");
                 }
@@ -304,8 +308,10 @@ impl AppView {
             self.last_tick = Instant::now();
             if self.settings.npu_monitor_enabled {
                 let keepalive = self.settings.keepalive();
-                self.monitor
-                    .tick(&self.store, |h| session::connection_config(h, keepalive));
+                self.monitor.tick(&self.store, |h| {
+                    self.store
+                        .background_config(h, |node| session::connection_config(node, keepalive))
+                });
             }
             let mut manager = forwarding::manager().lock().unwrap();
             self.forwarding = manager.views();
@@ -316,17 +322,14 @@ impl AppView {
             cx.notify();
         }
     }
-    fn save_auth(&mut self, id: usize) -> anyhow::Result<()> {
+    fn save_auth(&mut self, id: usize, hop: usize) -> anyhow::Result<()> {
         let Some(pane) = self.panes.get_mut(&id) else {
             return Ok(());
         };
-        if !pane.session.auth.view().authenticated {
-            return Ok(());
-        }
-        pane.save_attempted = true;
-        let Some(pending) = pane.pending.as_ref() else {
+        let Some(pending) = pane.pending.get_mut(&hop) else {
             return Ok(());
         };
+        pending.attempted = true;
         let mut store = HostStore::load()?;
         let index = if pending.saved {
             Some(
@@ -351,6 +354,7 @@ impl AppView {
             created = Some(reference);
         }
         let mut host = pending.original.clone();
+        host.chain_id = host.chain_key();
         host.apply_authentication(&selected, pending.mode);
         if let Some(i) = index {
             store.hosts[i] = host.clone();
@@ -361,10 +365,17 @@ impl AppView {
                 return Err(e);
             }
         }
-        pane.pending = None;
-        pane.host = Some(host);
-        pane.form = None;
-        pane.error.clear();
+        pane.pending.remove(&hop);
+        if hop + 1 == pane.session.route.len() {
+            pane.host = Some(host);
+        }
+        if pane.form.as_ref().is_some_and(|f| f.auth_hop == hop) {
+            pane.form = None;
+        }
+        if pane.pending.is_empty() {
+            pane.error.clear();
+        }
+
         self.store = store;
         Ok(())
     }
@@ -376,73 +387,85 @@ impl AppView {
             .map(|t| t.layout.panes())
             .unwrap_or_default();
         for id in ids {
-            if !self.panes[&id].session.online()
-                && self.panes[&id].session.state.lock().unwrap().ended
-            {
-                let host = self.panes[&id].host.clone();
-                let session = Session::new(
-                    id,
-                    host.clone(),
-                    &self.store,
-                    self.theme,
-                    self.settings.keepalive(),
-                );
-                let s = session.clone();
-                let view = cx.new(|cx| {
-                    TerminalView::new(
-                        s,
-                        self.settings.font_size(),
-                        self.theme,
-                        self.ime_epoch.clone(),
-                        w,
-                        cx,
-                    )
-                });
-                cx.subscribe(&view, |s, _, e: &TerminalEvent, cx| match e {
-                    TerminalEvent::Input(id, input) => s.route_input(*id, input.clone(), cx),
-                    TerminalEvent::Focused(id) => {
-                        s.focused = Some(*id);
-                        cx.notify();
-                    }
-                })
-                .detach();
-                let notices = cx.new(|cx| {
-                    crate::notice_view::NoticeView::new(
-                        session.clone(),
-                        view.downgrade(),
-                        host.as_ref()
-                            .map(|h| h.label.clone())
-                            .unwrap_or_else(|| "Local terminal".into()),
-                        self.theme,
-                        cx,
-                    )
-                });
-                cx.subscribe(
-                    &notices,
-                    |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
-                        if let Some(p) = s.panes.get_mut(&e.0) {
-                            p.save_attempted = false;
-                        }
-                    },
-                )
-                .detach();
-                self.panes.insert(
-                    id,
-                    Pane {
-                        host,
-                        session,
-                        view,
-                        notices,
-                        form: None,
-                        pending: None,
-                        save_attempted: false,
-                        error: String::new(),
-                        recorded: false,
-                        auth_revision: 0,
-                        auth_scroll: ScrollHandle::new(),
-                    },
-                );
+            let session = &self.panes[&id].session;
+            if session.status() != PaneStatus::Offline {
+                continue;
             }
+            if !session.state.lock().unwrap().ended {
+                let view = session.auth.view();
+                if view.phase == Phase::Failed && view.retry_hop {
+                    let result = session
+                        .auth
+                        .respond(view.revision, authentication::Command::RetryHop);
+                    self.notify_error(result, cx);
+                }
+                continue;
+            }
+            let host = self.panes[&id].host.clone();
+            let session = Session::new(
+                id,
+                host.clone(),
+                &self.store,
+                self.theme,
+                self.settings.keepalive(),
+            );
+            let s = session.clone();
+            let view = cx.new(|cx| {
+                TerminalView::new(
+                    s,
+                    self.settings.font_size(),
+                    self.theme,
+                    self.ime_epoch.clone(),
+                    w,
+                    cx,
+                )
+            });
+            cx.subscribe(&view, |s, _, e: &TerminalEvent, cx| match e {
+                TerminalEvent::Input(id, input) => s.route_input(*id, input.clone(), cx),
+                TerminalEvent::Focused(id) => {
+                    s.focused = Some(*id);
+                    cx.notify();
+                }
+            })
+            .detach();
+            let notices = cx.new(|cx| {
+                crate::notice_view::NoticeView::new(
+                    session.clone(),
+                    view.downgrade(),
+                    host.as_ref()
+                        .map(|h| h.label.clone())
+                        .unwrap_or_else(|| "Local terminal".into()),
+                    self.theme,
+                    cx,
+                )
+            });
+            cx.subscribe(
+                &notices,
+                |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
+                    if let Some(p) = s.panes.get_mut(&e.0) {
+                        for pending in p.pending.values_mut() {
+                            pending.attempted = false;
+                        }
+                    }
+                },
+            )
+            .detach();
+            self.panes.insert(
+                id,
+                Pane {
+                    host,
+                    session,
+                    view,
+                    notices,
+                    form: None,
+                    pending: BTreeMap::new(),
+                    show_auth_logs: false,
+                    error: String::new(),
+                    recorded: false,
+                    auth_revision: 0,
+                    auth_scroll: ScrollHandle::new(),
+                },
+            );
         }
         self.menu = None;
         if let Some(id) = self.focused {

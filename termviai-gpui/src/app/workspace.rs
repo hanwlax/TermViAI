@@ -6,7 +6,10 @@ impl AppView {
         for id in ids {
             let v = self.panes[&id].session.auth.view();
             if matches!(v.phase, Phase::Waiting | Phase::Challenge)
-                && self.panes[&id].form.is_none()
+                && self.panes[&id]
+                    .form
+                    .as_ref()
+                    .is_none_or(|f| f.auth_hop != v.hop)
             {
                 let f = self.make_form(FormKind::Auth(id), w, cx);
                 self.panes.get_mut(&id).unwrap().form = Some(f);
@@ -40,17 +43,31 @@ impl AppView {
             let p = self.panes.get(&id).context("Terminal closed")?;
             let f = p.form.clone().context("Authentication page closed")?;
             let control = p.session.auth.clone();
-            let phase = control.view().phase;
+            let view = control.view();
+            ensure!(
+                view.hop == f.auth_hop && matches!(view.phase, Phase::Waiting | Phase::Challenge),
+                "Authentication request changed"
+            );
+            let phase = view.phase;
             if phase == Phase::Challenge {
                 let answers = f
                     .challenges
                     .iter()
                     .map(|f| f.read(cx).value().to_string())
                     .collect();
-                control.send(authentication::Command::Answers(answers))?;
+                ensure!(
+                    f.challenge_stamp == view.revision,
+                    "Authentication prompt changed"
+                );
+                control.respond(view.revision, authentication::Command::Answers(answers))?;
                 return Ok(());
             }
-            let original = p.host.clone().context("Not an SSH terminal")?;
+            let original = p
+                .session
+                .route
+                .get(view.hop)
+                .cloned()
+                .context("SSH node unavailable")?;
             let mut chosen = original.clone();
             chosen.authentication = Some(f.mode);
             let mut secret = String::new();
@@ -76,6 +93,7 @@ impl AppView {
                 Authentication::Identity => chosen.identity_id = f.identity.clone(),
             }
             let pending = Pending {
+                attempted: false,
                 original: original.clone(),
                 selected: chosen.clone(),
                 mode: f.mode,
@@ -97,10 +115,9 @@ impl AppView {
                     .as_deref()
                     .unwrap_or("Invalid authentication")
             );
-            control.send(authentication::Command::Retry(candidate))?;
+            control.respond(view.revision, authentication::Command::Retry(candidate))?;
             let p = self.panes.get_mut(&id).unwrap();
-            p.pending = Some(pending);
-            p.save_attempted = false;
+            p.pending.insert(view.hop, pending);
             p.error.clear();
             Ok(())
         })();
@@ -122,47 +139,78 @@ impl AppView {
             Phase::Verify if view.host_key_changed => "SSH host key changed",
             Phase::Verify => "Verify SSH host",
             Phase::Challenge => "Additional authentication",
+            Phase::Waiting if !view.error.is_empty() => "Authentication failed",
             Phase::Waiting => "Choose authentication",
             Phase::Failed | Phase::Closed => "Connection unavailable",
+            Phase::Opening => "Opening shell…",
+            _ if view.authenticated => "Opening shell…",
             _ => "Connecting…",
         };
+        let status = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .text_center()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when_some(p.session.route.get(view.hop), |d, h| {
+                d.child(
+                    self.mono(format!(
+                        "Hop {} of {} · {}",
+                        view.hop + 1,
+                        p.session.route.len(),
+                        h.endpoint()
+                    ))
+                    .text_center(),
+                )
+            })
+            .when(view.phase == Phase::Trying && !view.label.is_empty(), |d| {
+                d.child(self.muted(format!("Trying {}", view.label)).text_center())
+            });
         let mut content = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(self.muted(p.host.as_ref().map(|h| h.endpoint()).unwrap_or_default()));
+            .child(self.route_progress(p, &view))
+            .child(status);
+        if !p.error.is_empty() {
+            content = content.child(self.notice("Connection error", p.error.clone()));
+        }
         if view.phase == Phase::Verify {
-            content =
-                content
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(640.))
-                            .min_w_0()
-                            .p_3()
-                            .rounded_md()
-                            .bg(self.c(self.col().card))
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .children(view.error.lines().map(|line| {
-                                div().min_w_0().text_size(px(13.)).child(line.to_owned())
-                            })),
-                    )
-                    .child(self.muted("Compare the fingerprint with one from a trusted source."));
+            content = content
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(440.))
+                        .min_w_0()
+                        .p_3()
+                        .rounded_md()
+                        .bg(self.c(self.col().code_bg))
+                        .border_1()
+                        .border_color(self.c(self.col().line))
+                        .when(view.host_key_changed, |d| {
+                            d.bg(self.c(self.col().danger_bg))
+                                .border_color(self.c(self.col().danger_border))
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(view.error.lines().map(|line| {
+                            self.mono(line.to_owned())
+                                .min_w_0()
+                                .text_color(self.c(self.col().text))
+                        })),
+                )
+                .child(self.muted("Compare the fingerprint with one from a trusted source."));
         } else if !view.error.is_empty() {
-            content = content.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(self.c(self.col().red))
-                    .child(view.error.clone()),
-            );
+            content = content.child(self.notice("SSH connection error", view.error.clone()));
         }
         if view.phase == Phase::Waiting {
             if let Some(f) = &p.form {
@@ -185,20 +233,69 @@ impl AppView {
                 }
             }
         }
-        if view.phase == Phase::Trying {
-            content = content.child(self.muted(format!("Trying {}", view.label)));
-        }
-        if matches!(view.phase, Phase::Waiting | Phase::Failed) {
-            content = content.children(
-                view.logs
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .rev()
-                    .map(|l| self.muted(l.clone())),
+        let (logs_label, logs_icon) = if p.show_auth_logs {
+            ("Hide logs", IconName::ChevronUp)
+        } else {
+            ("Show logs", IconName::ChevronDown)
+        };
+        content = content.child(
+            div()
+                .flex()
+                .justify_center()
+                .when(matches!(view.phase, Phase::Trying | Phase::Opening), |d| {
+                    d.pt_2()
+                })
+                .child(
+                    self.button(("hop-logs", id), logs_label)
+                        .h(px(26.))
+                        .rounded_full()
+                        .gap_1()
+                        .text_size(px(12.))
+                        .hover(|d| {
+                            d.bg(self.c(self.col().hover))
+                                .border_color(self.c(self.col().border_strong))
+                        })
+                        .child(Icon::new(logs_icon).size(px(13.)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(p) = s.panes.get_mut(&id) {
+                                p.show_auth_logs = !p.show_auth_logs;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        );
+        if p.show_auth_logs {
+            content = content.child(
+                div()
+                    .p_3()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(self.c(self.col().line))
+                    .bg(self.c(self.col().code_bg))
+                    .children(
+                        view.logs
+                            .iter()
+                            .map(|l| self.mono(l.clone()).text_size(px(11.5))),
+                    ),
             );
         }
-        let mut footer = div().flex().flex_wrap().gap_2().pt_3().flex_shrink_0();
+        let mut footer = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_2()
+            .flex_shrink_0()
+            .when(
+                matches!(
+                    view.phase,
+                    Phase::Verify
+                        | Phase::Waiting
+                        | Phase::Challenge
+                        | Phase::Failed
+                        | Phase::Closed
+                ),
+                |d| d.pt_3(),
+            );
         match view.phase {
             Phase::Verify => {
                 let control = p.session.auth.clone();
@@ -208,14 +305,19 @@ impl AppView {
                 } else {
                     "Trust & Connect"
                 };
-                footer = footer.child(self.button(("trust-host", id), action).on_click(
-                    cx.listener(move |s, _, _, cx| {
+                footer = footer.child(
+                    (if view.host_key_changed {
+                        self.danger_button(("trust-host", id), action)
+                    } else {
+                        self.primary_button(("trust-host", id), action)
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
                         let r = control.answer_host(revision, true);
                         s.notify_error(r, cx);
-                    }),
-                ));
+                    })),
+                );
                 let reject = p.session.auth.clone();
-                footer = footer.child(self.button(("reject-host", id), "Cancel").on_click(
+                footer = footer.child(self.ghost_button(("reject-host", id), "Cancel").on_click(
                     cx.listener(move |s, _, _, cx| {
                         s.notify_error(reject.answer_host(revision, false), cx);
                     }),
@@ -223,7 +325,7 @@ impl AppView {
             }
             Phase::Waiting | Phase::Challenge => {
                 footer = footer.child(
-                    self.button(
+                    self.primary_button(
                         ("retry-auth", id),
                         if view.phase == Phase::Challenge {
                             "Continue"
@@ -231,13 +333,25 @@ impl AppView {
                             "Connect & Save"
                         },
                     )
-                    .hover(|d| d.bg(self.c(self.col().accent)).text_color(rgb(0xffffff)))
                     .on_click(cx.listener(move |s, _, _, cx| s.submit_auth(id, cx))),
                 )
             }
+            Phase::Failed if view.retry_hop => {
+                let revision = view.revision;
+                footer = footer.child(
+                    self.primary_button(("retry-hop", id), "Retry node")
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let result = s.panes[&id]
+                                .session
+                                .auth
+                                .respond(revision, authentication::Command::RetryHop);
+                            s.notify_error(result, cx);
+                        })),
+                );
+            }
             Phase::Failed | Phase::Closed => {
                 footer = footer.child(
-                    self.button(("retry-session", id), "Reconnect")
+                    self.primary_button(("retry-session", id), "Reconnect")
                         .on_click(cx.listener(move |s, _, w, cx| s.reconnect(tab, w, cx))),
                 )
             }
@@ -258,8 +372,35 @@ impl AppView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_4()
-                    .child(content)
-                    .child(footer),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .my_auto()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(440.))
+                            .flex_shrink_0()
+                            .when(
+                                matches!(
+                                    view.phase,
+                                    Phase::Verify | Phase::Waiting | Phase::Challenge
+                                ),
+                                |d| {
+                                    d.p_3()
+                                        .rounded(px(10.))
+                                        .bg(self.c(self.col().card))
+                                        .border_1()
+                                        .border_color(self.c(if view.host_key_changed {
+                                            self.col().danger_border
+                                        } else {
+                                            self.col().line
+                                        }))
+                                },
+                            )
+                            .child(content)
+                            .child(footer),
+                    ),
             )
             .into_any_element()
     }
@@ -287,10 +428,12 @@ impl AppView {
         }
         let ids = t.layout.visual_panes();
         let count = ids.len();
-        let online = ids
-            .iter()
-            .filter(|id| self.panes.get(id).is_some_and(|p| p.session.online()))
-            .count();
+        let counts = self.pane_counts(&ids);
+        let status = counts.status();
+        let reconnect = |cx: &Context<Self>| {
+            self.button("reconnect-offline", "Reconnect offline")
+                .on_click(cx.listener(move |s, _, w, cx| s.reconnect(tab_id, w, cx)))
+        };
         let mut page = div().flex_1().min_h_0().min_w_0().flex().flex_col().child(
             div()
                 .flex_1()
@@ -324,7 +467,7 @@ impl AppView {
                         let id = *id;
                         let p = &self.panes[&id];
                         let on = t.broadcast.enabled() && t.broadcast.is_member(id);
-                        let offline = !p.session.online();
+                        let status = p.session.status();
                         let label = p
                             .host
                             .as_ref()
@@ -350,7 +493,7 @@ impl AppView {
                             .rounded_md()
                             .border_1()
                             .border_color(if on {
-                                gpui::transparent_black()
+                                self.c(self.col().accent)
                             } else {
                                 self.c(self.col().line)
                             })
@@ -394,13 +537,17 @@ impl AppView {
                                     }),
                             )
                             .child(div().min_w_0().truncate().child(label))
-                            .when(offline, |d| {
+                            .when(status != PaneStatus::Online, |d| {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
                                         .text_size(px(11.))
-                                        .text_color(self.c(self.col().red))
-                                        .child("Offline"),
+                                        .text_color(self.c(self.status_color(status)))
+                                        .child(if status == PaneStatus::Offline {
+                                            "Offline"
+                                        } else {
+                                            "Connecting"
+                                        }),
                                 )
                             })
                             .on_click(cx.listener(move |s, _, _, cx| s.member(tab_id, id, cx)))
@@ -447,7 +594,7 @@ impl AppView {
             return page
                 .child(
                     div()
-                        .h(px(34.))
+                        .h(px(28.))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -478,12 +625,15 @@ impl AppView {
                                 .id(("broadcast-expand", tab_id))
                                 .on_mouse_down(MouseButton::Left, preserve_input_focus)
                                 .min_w_0()
-                                .h(px(28.))
-                                .px(px(6.))
+                                .h(px(22.))
+                                .bg(self.c(self.col().card))
+                                .border_1()
+                                .border_color(self.c(self.col().line))
+                                .px(px(8.))
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .rounded_md()
+                                .rounded_full()
                                 .text_size(px(12.))
                                 .cursor_pointer()
                                 .hover(|d| d.bg(self.c(self.col().icon_hover)))
@@ -510,45 +660,36 @@ impl AppView {
                         )
                         .child(div().flex_1())
                         .child(
-                            div()
-                                .flex_shrink_0()
-                                .pr(px(6.))
-                                .text_size(px(12.))
-                                .text_color(self.c(if online < count {
-                                    self.col().red
-                                } else {
-                                    self.col().muted
-                                }))
-                                .child(if online == count {
-                                    "All online".into()
-                                } else {
-                                    format!("{online} online · {} offline", count - online)
-                                }),
-                        ),
+                            self.badge(counts.label())
+                                .text_color(self.c(self.status_color(status))),
+                        )
+                        .when(counts.offline > 0, |d| d.child(reconnect(cx))),
                 )
                 .into_any_element();
         }
         page.child(
             div()
-                .min_h(px(34.))
-                .when(online < count, |d| d.py(px(8.)))
+                .min_h(px(28.))
+                .border_t_1()
+                .border_color(self.c(self.col().line))
+                .when(counts.offline > 0, |d| d.py(px(8.)))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_3()
                 .px_3()
-                .child(self.muted(if online == 1 {
-                    "Connected · SSH / PTY"
-                } else {
-                    "Offline"
-                }))
+                .child(
+                    self.muted(match status {
+                        PaneStatus::Online => "Connected · SSH / PTY",
+                        PaneStatus::Connecting => "Connecting…",
+                        PaneStatus::Offline => "Offline",
+                    })
+                    .when(status != PaneStatus::Online, |d| {
+                        d.text_color(self.c(self.status_color(status)))
+                    }),
+                )
                 .child(div().flex_1())
-                .when(online < count, |d| {
-                    d.child(
-                        self.button("reconnect-offline", "Reconnect offline")
-                            .on_click(cx.listener(move |s, _, w, cx| s.reconnect(tab_id, w, cx))),
-                    )
-                }),
+                .when(counts.offline > 0, |d| d.child(reconnect(cx))),
         )
         .into_any_element()
     }
@@ -765,14 +906,17 @@ impl AppView {
         let owner = cx.entity();
         let header = div()
             .id(("pane-header", id))
-            .h(px(32.))
+            .when(self.focused != Some(id), |d| {
+                d.opacity(0.5).group_hover("pane", |d| d.opacity(1.))
+            })
+            .h(px(28.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_2()
             .px_2()
             .bg(self.c(self.col().side))
-            .rounded_t(px(11.))
+            .rounded_t(px(7.))
             .border_b_1()
             .border_color(self.c(self.col().line).opacity(0.55))
             .child(
@@ -805,7 +949,17 @@ impl AppView {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(self.status_dot(self.status_color(p.session.status())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .when_some(p.host.as_ref(), |d, h| {
+                        d.child(self.mono(h.address.clone()).min_w_0().truncate())
+                    })
                     .on_drag(drag, move |d: &Drag, _, _, cx| {
                         owner.update(cx, |s, cx| {
                             s.clear_drag();
@@ -885,6 +1039,7 @@ impl AppView {
         };
         div()
             .id(("pane", id))
+            .group("pane")
             .relative()
             .size_full()
             .min_w_0()
@@ -893,15 +1048,33 @@ impl AppView {
             .flex()
             .flex_col()
             .border_1()
-            .rounded(px(12.))
+            .rounded(px(8.))
             .bg(self.c(self.col().terminal))
             .border_color(if self.focused == Some(id) {
-                self.c(self.col().blue)
+                self.c(self.col().accent)
             } else {
-                self.c(self.col().line).opacity(0.66)
+                self.c(self.col().line)
             })
+            .when(
+                self.focused == Some(id) && self.theme != Theme::Light,
+                |d| {
+                    d.shadow(vec![BoxShadow {
+                        color: self.c(self.col().accent).opacity(0.16),
+                        offset: Point::default(),
+                        blur_radius: px(10.),
+                        spread_radius: px(0.),
+                    }])
+                },
+            )
             .child(header)
-            .child(div().flex_1().min_h_0().min_w_0().p(px(6.)).child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .when(has_terminal, |d| d.p(px(10.)))
+                    .child(content),
+            )
             .on_drag_move::<Drag>(cx.listener(move |s, e: &DragMoveEvent<Drag>, _, cx| {
                 let d = e.drag(cx);
                 let source = s.dock_source(d);

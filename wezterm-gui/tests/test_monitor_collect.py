@@ -1,11 +1,13 @@
-"""Collector fixtures and signal safety checks; no SSH, NPU, or termination signal.
-Native compatibility probes use only signal 0 on the test process itself.
+"""Collector fixtures and signal safety checks without SSH or an NPU.
+The termination integration test targets only disposable child processes.
 """
 import ctypes
 import errno
 import types
 import importlib.util
 import pathlib
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch, Mock, mock_open
 
@@ -136,9 +138,61 @@ class CollectorTests(unittest.TestCase):
     def test_permission_failure_and_pending_are_distinct(self):
         with self.stop_context(),patch.object(collector.os,'pidfd_open',return_value=20,create=True),patch.object(collector.os,'close'),patch.object(collector.signal,'pidfd_send_signal',side_effect=PermissionError('denied'),create=True):
             self.assertEqual(collector.terminate([{'pid':42,'token':'boot:123'}])[0]['status'],'denied')
-        with self.stop_context(),patch.object(collector.os,'pidfd_open',return_value=20,create=True),patch.object(collector.os,'close'),patch.object(collector.signal,'pidfd_send_signal',create=True) as send,patch.object(collector.select,'select',return_value=([],[],[])):
-            self.assertIn('waiting',collector.terminate([{'pid':42,'token':'boot:123'}])[0]['status'])
-            self.assertEqual(send.call_args.args[1],collector.signal.SIGTERM)
+
+    def test_batch_escalation_rechecks_each_identity_and_npu_membership(self):
+        targets = [dict(pid=pid, token='boot:old') for pid in [42, 43, 44]]
+        backend = Mock()
+        backend.open.side_effect = lambda pid: pid + 100
+        poll = Mock()
+        poll.poll.return_value = []
+        with patch.object(collector, 'current_members', side_effect=[{42,43,44}, {42,43}]), \
+             patch.object(collector, 'process_control', return_value=(backend,'')), \
+             patch.object(collector, 'identity', side_effect=['boot:old']*4 + ['boot:new']), \
+             patch.object(collector.os, 'close'), patch.object(collector.time, 'sleep') as sleep, \
+             patch.object(collector.select, 'poll', return_value=poll):
+            results = collector.terminate(targets)
+        sleep.assert_called_once_with(3)
+        self.assertEqual([c.args for c in backend.send.call_args_list],
+                         [(142,collector.signal.SIGTERM), (143,collector.signal.SIGTERM),
+                          (144,collector.signal.SIGTERM), (142,collector.signal.SIGKILL)])
+        self.assertEqual([r['status'] for r in results],
+                         [collector.KILL_PENDING, 'Process identity changed; skipped', 'No longer reported by NPU'])
+
+    def test_failed_membership_recheck_reports_partial_action_without_escalating(self):
+        backend = Mock()
+        with self.stop_context(), patch.object(collector,'process_control',return_value=(backend,'')), \
+             patch.object(collector, 'current_members', side_effect=[{42},RuntimeError('driver busy')]), \
+             patch.object(collector.os,'close'), patch.object(collector.time,'sleep'), \
+             patch.object(collector.select,'poll') as poll:
+            poll.return_value.poll.return_value = []
+            result = collector.terminate([dict(pid=42,token='boot:123')])
+        self.assertIn('could not verify',result[0]['status'])
+        backend.send.assert_called_once_with(backend.open.return_value,collector.signal.SIGTERM)
+
+    def test_confirmed_stop_ends_a_child_that_ignores_term(self):
+        backend, reason = collector.process_control()
+        if backend is None:
+            self.skipTest(reason)
+        children = []
+        try:
+            for handler in ['SIG_DFL','SIG_IGN']:
+                child = subprocess.Popen([sys.executable,'-c',
+                    'import signal,time; signal.signal(signal.SIGTERM,signal.%s); '
+                    'print("ready",flush=True); time.sleep(30)' % handler], stdout=subprocess.PIPE)
+                children.append(child)
+                self.assertEqual(child.stdout.readline().strip(), b'ready')
+            targets = [dict(pid=c.pid,token=collector.identity(c.pid)) for c in children]
+            with patch.object(collector, 'current_members',
+                              side_effect=lambda: {c.pid for c in children if c.poll() is None}):
+                collector.terminate(targets)
+            self.assertEqual([c.wait(timeout=3) for c in children],
+                             [-collector.signal.SIGTERM,-collector.signal.SIGKILL])
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+                child.stdout.close()
 
     def test_container_control_is_rejected(self):
         with patch.object(collector,'namespace_safe',return_value=False),patch.object(collector,'run_smi') as read:

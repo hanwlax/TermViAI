@@ -101,7 +101,6 @@ enum MenuAction {
     SaveTabGroup(usize),
     RemoveGroupTemplate(SavedTabGroup),
     MoveTab(Drag, usize, bool),
-    MoveGroup(Drag, usize),
     DockPane(Drag, usize, usize, Side),
     Detach(Drag),
     Member(usize, usize),
@@ -153,7 +152,7 @@ impl Render for TabGroupDrag {
 
 impl AppView {
     pub(super) fn sidebar_width(&self) -> f32 {
-        if self.sidebar { 176. } else { 48. }
+        if self.sidebar { 204. } else { 52. }
     }
 
     pub(super) fn brand_width(&self) -> f32 {
@@ -221,11 +220,7 @@ impl AppView {
             let active = self.page == Page::Terminal(id) && !self.settings_open();
             let all =
                 t.broadcast.enabled() && t.broadcast.member_count() == t.broadcast.pane_count();
-            let offline = t
-                .layout
-                .panes()
-                .iter()
-                .any(|p| !self.panes[p].session.online());
+            let status = self.pane_counts(&t.layout.panes()).status();
             let drag = Drag {
                 pane: None,
                 tab: id,
@@ -237,17 +232,22 @@ impl AppView {
                     .id(("tab", id))
                     .group("tab")
                     .relative()
-                    .h(px(36.))
+                    .h(px(28.))
                     .w(px(tab_strip::TAB_WIDTH))
                     .px_2()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .rounded(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .text_color(self.c(self.col().muted))
                     .cursor_pointer()
                     .when(active, |d| {
-                        d.bg(self.c(self.col().soft))
+                        d.bg(self.c(self.col().card))
+                            .border_color(self.c(self.col().border_strong))
+                            .text_color(self.c(self.col().text))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
@@ -259,6 +259,7 @@ impl AppView {
                         })
                         .size(px(15.)),
                     )
+                    .child(self.status_dot(self.status_color(status)))
                     .child(Self::marquee_label(id, t.name.clone(), self.hovered_tab))
                     .on_hover(cx.listener(move |s, hover, _, cx| {
                         if *hover {
@@ -286,7 +287,7 @@ impl AppView {
                                 })),
                         )
                     })
-                    .when(offline, |d| {
+                    .when(status == PaneStatus::Offline, |d| {
                         d.child(
                             div()
                                 .id(("tab-reconnect", id))
@@ -381,14 +382,19 @@ impl AppView {
                     .id("new-tab-title")
                     .w(px(tab_strip::TAB_WIDTH))
                     .flex_shrink_0()
-                    .h(px(36.))
+                    .h(px(28.))
                     .px_3()
                     .flex()
                     .gap_3()
                     .items_center()
-                    .rounded(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .text_color(self.c(self.col().muted))
                     .when(self.page == Page::NewTab && !self.settings_open(), |d| {
-                        d.bg(self.c(self.col().soft))
+                        d.bg(self.c(self.col().card))
+                            .border_color(self.c(self.col().border_strong))
+                            .text_color(self.c(self.col().text))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
@@ -441,7 +447,7 @@ impl AppView {
                 )
             });
         div()
-            .h(px(46.))
+            .h(px(38.))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -727,17 +733,65 @@ impl AppView {
             )
     }
 
+    fn group_overflow_hint(&self, scroll: &ScrollHandle) -> impl IntoElement + use<> {
+        let scroll = scroll.clone();
+        let side = self.c(self.col().side);
+        let muted = self.c(self.col().muted);
+        // Paint after layout so wheel, thumb drags and resizes all use the current offset.
+        // The canvas has no hitbox, leaving the last visible row available for drag and drop.
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if scroll.max_offset().height + scroll.offset().y <= px(1.) {
+                    return;
+                }
+                window.paint_quad(fill(
+                    bounds,
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(side.opacity(0.), 0.),
+                        linear_color_stop(side, 1.),
+                    ),
+                ));
+                let center = bounds.center();
+                let mut arrow = PathBuilder::stroke(px(1.25));
+                arrow.move_to(point(center.x - px(4.), center.y));
+                arrow.line_to(point(center.x, center.y + px(3.)));
+                arrow.line_to(point(center.x + px(4.), center.y));
+                if let Ok(path) = arrow.build() {
+                    window.paint_path(path, muted);
+                }
+            },
+        )
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(16.))
+    }
+
     fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let accent = self.c(self.col().accent);
+        let marker = || {
+            div()
+                .absolute()
+                .left_0()
+                .top(px(8.))
+                .w(px(2.))
+                .h(px(16.))
+                .rounded_full()
+                .bg(accent)
+        };
         let soft = self.c(self.col().soft);
         let terminal_page = matches!(
             self.page,
             Page::Terminal(_) | Page::NewTab | Page::EmptyTabGroup
         );
+        let scroll = &self.scrollers["tab-groups"];
         let groups = div()
             .id("tab-groups")
-            .flex_1()
-            .min_h_0()
+            .size_full()
+            .track_scroll(scroll)
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -763,18 +817,19 @@ impl AppView {
                     + usize::from(group.new_tab_open);
                 let row = div()
                     .id(("tab-group", id))
+                    .relative()
                     .h(px(34.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_1()
+                    .when_else(self.sidebar, |d| d.pl(px(10.)).pr_2(), |d| d.px_1())
                     .rounded_md()
                     .border_1()
                     .border_color(transparent_black())
                     .cursor_pointer()
                     .when(terminal_page && self.active_tab_group == id, |d| {
-                        d.bg(soft).text_color(accent)
+                        d.bg(soft).text_color(accent).child(marker())
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
                     .when(!self.sidebar, |d| {
@@ -800,7 +855,7 @@ impl AppView {
                     })
                     .when(self.sidebar, |d| {
                         d.child(Self::marquee_label(id, name, self.hovered_tab_group))
-                            .child(self.muted(count.to_string()).text_size(px(11.)))
+                            .child(self.badge(count.to_string()).text_size(px(11.)))
                     })
                     .on_hover(cx.listener(move |s, hover, _, cx| {
                         if *hover {
@@ -858,9 +913,7 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .when(self.sidebar, |d| {
-                        d.child(self.muted("Tab Groups").text_size(px(12.)))
-                    })
+                    .when(self.sidebar, |d| d.child(self.section_label("TAB GROUPS")))
                     .child(
                         self.icon("add-tab-group", IconName::Plus)
                             .tooltip(|_, cx| {
@@ -870,14 +923,29 @@ impl AppView {
                             .on_click(cx.listener(|s, _, w, cx| s.add_tab_group(w, cx))),
                     ),
             )
-            .child(groups)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(groups)
+                    .child(self.group_overflow_hint(scroll))
+                    .child(
+                        div().absolute().inset_0().child(
+                            gpui_component::scroll::Scrollbar::vertical(scroll)
+                                .id("tab-groups-scrollbar")
+                                .scrollbar_show(gpui_component::scroll::ScrollbarShow::Scrolling),
+                        ),
+                    ),
+            )
             .child(
                 div()
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(self.c(self.col().line))
                     .when(self.sidebar, |d| {
-                        d.pt_2().child(self.muted("Tools").text_size(px(12.)))
+                        d.pt_2().child(self.section_label("TOOLS"))
                     }),
             )
             .children(
@@ -896,7 +964,8 @@ impl AppView {
                 .map(|(i, (page, label, icon))| {
                     div()
                         .id(("navigation", i))
-                        .h(px(40.))
+                        .relative()
+                        .h(px(34.))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -906,6 +975,7 @@ impl AppView {
                         .cursor_pointer()
                         .when(self.page == page && !self.settings_open(), |d| {
                             d.bg(self.c(self.col().soft))
+                                .child(marker())
                                 .text_color(self.c(self.col().accent))
                         })
                         .hover(|d| d.bg(self.c(self.col().hover)))
@@ -918,10 +988,12 @@ impl AppView {
                         .on_click(cx.listener(move |s, _, w, cx| s.activate_tab(page, w, cx)))
                 }),
             )
+            .child(div().h(px(1.)).bg(self.c(self.col().line)))
             .child(
                 div()
                     .id("settings-nav")
-                    .h(px(40.))
+                    .relative()
+                    .h(px(34.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -930,7 +1002,9 @@ impl AppView {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(self.c(self.col().hover)))
-                    .when(self.settings_open(), |d| d.bg(self.c(self.col().soft)))
+                    .when(self.settings_open(), |d| {
+                        d.bg(soft).text_color(accent).child(marker())
+                    })
                     .child(Icon::new(IconName::Settings).size(px(18.)))
                     .when(self.sidebar, |d| d.child("Settings"))
                     .on_click(cx.listener(|s, _, w, cx| s.open_form(FormKind::Settings, w, cx))),
@@ -1143,12 +1217,6 @@ impl AppView {
                     IconName::LayoutDashboard,
                     MenuAction::Save(*id),
                 ),
-                (
-                    "Reconnect Offline",
-                    IconName::Redo,
-                    MenuAction::Reconnect(*id),
-                ),
-                ("Close Tab", IconName::Close, MenuAction::Close(*id)),
             ],
         };
         let mut items: Vec<_> = items
@@ -1158,6 +1226,14 @@ impl AppView {
         if let MenuKind::Tab(id) | MenuKind::Pane(id, _) = kind
             && let Some(tab) = self.tabs.iter().find(|t| t.id == *id)
         {
+            if matches!(kind, MenuKind::Tab(_)) && self.pane_counts(&tab.layout.panes()).offline > 0
+            {
+                items.push((
+                    "Reconnect Offline".into(),
+                    IconName::Redo,
+                    MenuAction::Reconnect(*id),
+                ));
+            }
             let pane = if let MenuKind::Pane(_, p) = kind {
                 Some(*p)
             } else {
@@ -1227,18 +1303,7 @@ impl AppView {
                         );
                     }
                 }
-                for (index, group) in self
-                    .tab_groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != tab.group)
-                {
-                    items.push((
-                        format!("Move to {}", group.name),
-                        IconName::Folder,
-                        MenuAction::MoveGroup(drag.clone(), index),
-                    ));
-                }
+                items.push(("Close Tab".into(), IconName::Close, MenuAction::Close(*id)));
             }
         }
         let interval_menu = matches!(kind, MenuKind::MonitorInterval);
@@ -1253,9 +1318,14 @@ impl AppView {
                     .id("menu-dismiss")
                     .absolute()
                     .inset_0()
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.menu = None;
-                        cx.notify();
+                    .occlude()
+                    .on_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, window, cx| {
+                        if matches!(event.button, MouseButton::Left | MouseButton::Right) {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            s.menu = None;
+                            cx.notify();
+                        }
                     })),
             )
             .child(
@@ -1268,9 +1338,9 @@ impl AppView {
                     .w(px(220.))
                     .p_1()
                     .rounded_lg()
-                    .bg(self.c(self.col().card))
+                    .bg(self.c(self.col().elevated))
                     .border_1()
-                    .border_color(self.c(self.col().line))
+                    .border_color(self.c(self.col().border_strong))
                     .shadow_lg()
                     .flex()
                     .flex_col()
@@ -1292,6 +1362,7 @@ impl AppView {
                                     .gap_3()
                                     .when(disabled, |d| d.opacity(0.45))
                                     .when(!disabled, |d| d.cursor_pointer().hover(|d| d.bg(self.c(self.col().icon_hover))))
+                                    .when(matches!(icon, IconName::Delete) || matches!(action, MenuAction::Close(_)), |d| d.border_t_1().border_color(self.c(self.col().line)).text_color(self.c(self.col().danger_text)).hover(|d| d.bg(self.c(self.col().danger_bg))))
                                     .when(!interval_menu, |d| d.child(Icon::new(icon).when_some(match &action {
                                         MenuAction::MonitorPause(id) => Some(super::monitor_view::sampling_icon(&self.monitor.entries[*id])),
                                         MenuAction::AddKey => Some("termviai/key.svg"),
@@ -1320,7 +1391,6 @@ impl AppView {
                                                 s.notify_error(r,cx);
                                             }
                                             MenuAction::MoveTab(drag,id,after)=>{s.tab_drop_target=Some((*id,*after));s.drop_on_tab(drag,*id,cx);s.focus_active_tab(w,cx);}
-                                            MenuAction::MoveGroup(drag,id)=>s.drop_on_group(drag,*id,w,cx),
                                             MenuAction::DockPane(drag,tab,pane,side)=>{s.dock(drag,*tab,*pane,*side,cx);s.focus_active_tab(w,cx);}
                                             MenuAction::Detach(drag)=>{s.detach_pane(drag,cx);s.focus_active_tab(w,cx);}
                                             MenuAction::Member(tab,pane)=>s.member(*tab,*pane,cx),
@@ -1451,7 +1521,7 @@ impl AppView {
             Confirm::Stop(id, p) => (
                 "End processes",
                 format!(
-                    "End {} NPU processes on {}? Review the processes below.",
+                    "End {} NPU processes on {}? After 3 seconds, any listed process still using the NPU will be force stopped (SIGKILL).",
                     p.len(),
                     self.monitor
                         .entries
@@ -1496,18 +1566,19 @@ impl AppView {
             .justify_center()
             .child(
                 div()
-                    .w(px(480.))
+                    .w(px(420.))
                     .max_h(relative(0.8))
                     .max_w(relative(0.9))
                     .p_5()
-                    .rounded_lg()
-                    .bg(self.c(self.col().card))
+                    .rounded(px(12.))
+                    .bg(self.c(self.col().elevated))
                     .border_1()
-                    .border_color(self.c(self.col().line))
+                    .border_color(self.c(self.col().border_strong))
                     .shadow_lg()
                     .flex()
                     .flex_col()
                     .gap_4()
+                    .child(self.state_icon(IconName::TriangleAlert, true))
                     .child(
                         div()
                             .text_size(px(20.))
@@ -1533,6 +1604,7 @@ impl AppView {
                                             .flex()
                                             .flex_col()
                                             .gap_1()
+                                            .font_family("JetBrains Mono")
                                             .child(format!("PID {} · {}", p.pid, p.name))
                                             .child(self.muted(format!(
                                                 "Working directory: {}",
@@ -1554,18 +1626,14 @@ impl AppView {
                             .justify_end()
                             .gap_2()
                             .pt_2()
+                            .child(self.ghost_button("cancel-confirm", "Cancel").on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.confirm = None;
+                                    cx.notify();
+                                }),
+                            ))
                             .child(
-                                self.button("cancel-confirm", "Cancel")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.confirm = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                self.button("accept-confirm", button)
-                                    .hover(|d| {
-                                        d.bg(self.c(self.col().red)).text_color(rgb(0xffffff))
-                                    })
+                                self.danger_button("accept-confirm", button)
                                     .on_click(cx.listener(|s, _, w, cx| s.confirm_action(w, cx))),
                             ),
                     ),
@@ -1618,7 +1686,7 @@ impl Render for AppView {
                     "Open a terminal or drag a tab from another group.",
                 )
                 .child(
-                    self.button("open-group-terminal", "Open terminal")
+                    self.primary_button("open-group-terminal", "Open terminal")
                         .on_click(cx.listener(|s, _, w, cx| s.open_new_tab(w, cx))),
                 )
                 .into_any_element(),
@@ -1634,7 +1702,7 @@ impl Render for AppView {
             .overflow_hidden()
             .bg(self.c(self.col().bg))
             .text_color(self.c(self.col().text))
-            .font_family("Segoe UI")
+            .when(cfg!(windows), |d| d.font_family("Segoe UI"))
             .text_size(px(14.))
             .track_focus(&self.focus)
             .key_context("TermViAI")
@@ -1843,7 +1911,7 @@ impl Render for AppView {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(48.))
+                        .top(px(40.))
                         .left(px(self.sidebar_width() + 12.))
                         .px_2()
                         .py_1()

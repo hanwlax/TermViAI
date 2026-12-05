@@ -1956,7 +1956,7 @@ fn draw_dialog(
             y += 16.;
             for note in [
                 "Running tasks will be interrupted. Shared processes are ended once and affect all of their Dies.",
-                "Only the listed NPU processes are included. Each PID is checked again before requesting exit (SIGTERM).",
+                "After SIGTERM, listed processes still using the NPU after 3 seconds are checked again and force stopped (SIGKILL).",
             ] {
                 for line in wrap(note, cw, 12, false)? {
                     text(&mut body, cx, y, cw, 20., line, MUTED);

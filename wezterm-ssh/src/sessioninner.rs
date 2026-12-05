@@ -100,6 +100,7 @@ pub(crate) struct ChannelInfo {
     pub channel: ChannelWrap,
     pub exit: Option<Sender<ExitStatus>>,
     pub exited: bool,
+    pub stream_channel: bool,
     pub descriptors: [DescriptorState; 3],
 }
 
@@ -107,6 +108,7 @@ pub(crate) type ChannelId = usize;
 
 pub(crate) struct SessionInner {
     pub config: ConfigMap,
+    pub tunnel: Option<FileDescriptor>,
     pub tx_event: Sender<SessionEvent>,
     pub rx_req: Receiver<SessionRequest>,
     pub channels: HashMap<ChannelId, ChannelInfo>,
@@ -353,8 +355,10 @@ impl SessionInner {
 
         sess.set_option(libssh_rs::SshOption::Socket(raw))?;
 
-        sess.connect()
-            .with_context(|| format!("Connecting to {hostname}:{port}"))?;
+        sess.connect().with_context(|| match self.config.get(crate::jump_host::CONFIG_KEY) {
+            Some(jump) => format!("Connecting to {hostname}:{port} via {jump}. Check that OpenSSH trusts the jump host and can sign in with its key or agent"),
+            None => format!("Connecting to {hostname}:{port}"),
+        })?;
 
         let banner = sess.get_server_banner()?;
         self.tx_event
@@ -465,11 +469,51 @@ impl SessionInner {
     /// too, as proxy commands are not supported by libssh2 and are not supported
     /// on Windows in libssh.
     fn connect_to_host(
-        &self,
+        &mut self,
         hostname: &str,
         port: u16,
         verbose: bool,
     ) -> anyhow::Result<(Socket, Option<KillOnDropChild>)> {
+        if let Some(tunnel) = self.tunnel.take() {
+            return Ok((socket_from_descriptor(tunnel), None));
+        }
+        if let Some(gateway) = self.config.get(crate::jump_host::CONFIG_KEY) {
+            use std::io::copy;
+            use std::net::Shutdown;
+            use std::process::Stdio;
+            let mut cmd = crate::jump_host::JumpHost::parse(gateway)?.command(
+                hostname,
+                port,
+                &self.config,
+            )?;
+            let (local, peer) = socketpair()?;
+            let mut output = socket_from_descriptor(peer);
+            let mut input = output.try_clone()?;
+            // Windows OpenSSH expects pipes on stdin/stdout. Keep its binary
+            // stream separate from diagnostics and the target's SSH handshake.
+            let mut child = KillOnDropChild(
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .with_context(|| {
+                        format!("Starting the OpenSSH client for jump host {gateway}")
+                    })?,
+            );
+            let mut stdin = child.0.stdin.take().unwrap();
+            let mut stdout = child.0.stdout.take().unwrap();
+            std::thread::Builder::new()
+                .name("jump-stdin".into())
+                .spawn(move || {
+                    let _ = copy(&mut input, &mut stdin);
+                })?;
+            std::thread::Builder::new()
+                .name("jump-stdout".into())
+                .spawn(move || {
+                    let _ = copy(&mut stdout, &mut output);
+                    let _ = output.shutdown(Shutdown::Both);
+                })?;
+            return Ok((socket_from_descriptor(local), Some(child)));
+        }
         match self.config.get("proxycommand").map(|s| s.as_str()) {
             Some("none") | None => {}
             Some(proxy_command) => {
@@ -652,6 +696,11 @@ impl SessionInner {
             for info in self.channels.values() {
                 for (fd_num, state) in info.descriptors.iter().enumerate() {
                     if let Some(fd) = state.fd.as_ref() {
+                        // Backpressure from a slow upstream must not turn an
+                        // empty-buffer read into a false EOF.
+                        if fd_num == 0 && state.buf.len() == state.buf.capacity() {
+                            continue;
+                        }
                         poll_array.push(pollfd {
                             fd: fd.as_socket_descriptor(),
                             events: if fd_num == 0 {
@@ -826,7 +875,18 @@ impl SessionInner {
                                 idx,
                                 err
                             );
-                            out.fd.take();
+                            if chan.exit.is_none()
+                                && !chan.exited
+                                && idx == 0
+                                && chan.stream_channel
+                            {
+                                if let Some(fd) = out.fd.take() {
+                                    let _ = socket_from_descriptor(fd)
+                                        .shutdown(std::net::Shutdown::Write);
+                                }
+                            } else {
+                                out.fd.take();
+                            }
                         } else {
                             log::trace!(
                                 "Failed to read data from channel {} stream {}: {:#}, but \
@@ -903,6 +963,14 @@ impl SessionInner {
                         self.session_was_dropped = true;
                         return Ok(false);
                     }
+                    SessionRequest::DirectTcp(host, port, reply) => dispatch(
+                        reply,
+                        || {
+                            self.direct_tcp(sess, &host, port)
+                                .with_context(|| format!("Opening SSH channel to {host}:{port}"))
+                        },
+                        "direct_tcpip",
+                    ),
                     SessionRequest::SessionDropped => {
                         self.session_was_dropped = true;
                         Ok(true)
@@ -1116,12 +1184,71 @@ impl SessionInner {
         }
     }
 
+    fn attach_stream_channel(
+        &mut self,
+        channel: ChannelWrap,
+        mut fd: FileDescriptor,
+    ) -> anyhow::Result<()> {
+        fd.set_non_blocking(true)?;
+
+        let reader = fd;
+        let writer = reader.try_clone()?;
+        let channel_id = self.next_channel_id;
+        self.next_channel_id += 1;
+        let info = ChannelInfo {
+            channel_id,
+            channel,
+            exit: None,
+            exited: false,
+            stream_channel: true,
+            descriptors: [
+                DescriptorState {
+                    fd: Some(reader),
+                    buf: VecDeque::with_capacity(8192),
+                },
+                DescriptorState {
+                    fd: Some(writer),
+                    buf: VecDeque::with_capacity(8192),
+                },
+                DescriptorState {
+                    fd: None,
+                    buf: VecDeque::with_capacity(8192),
+                },
+            ],
+        };
+        self.channels.insert(channel_id, info);
+        Ok(())
+    }
+
+    fn direct_tcp(
+        &mut self,
+        sess: &SessionWrap,
+        host: &str,
+        port: u16,
+    ) -> anyhow::Result<FileDescriptor> {
+        let channel = match sess {
+            #[cfg(feature = "libssh-rs")]
+            SessionWrap::LibSsh(s) => {
+                let channel = s.sess.new_channel()?;
+                channel.open_forward(host, port, "127.0.0.1", 0)?;
+                ChannelWrap::LibSsh(channel)
+            }
+            #[cfg(feature = "ssh2")]
+            SessionWrap::Ssh2(s) => {
+                ChannelWrap::Ssh2(s.sess.channel_direct_tcpip(host, port, None)?)
+            }
+        };
+        let (local, peer) = socketpair()?;
+        self.attach_stream_channel(channel, peer)?;
+        Ok(local)
+    }
+
     fn connect_pending_agent_forward_channels(&mut self, sess: &mut SessionWrap) {
         fn process_one(sess: &mut SessionInner, channel: ChannelWrap) -> anyhow::Result<()> {
             let identity_agent = sess
                 .identity_agent()
                 .ok_or_else(|| anyhow!("no identity agent in config"))?;
-            let mut fd = {
+            let fd = {
                 use wezterm_uds::UnixStream;
                 #[cfg(unix)]
                 {
@@ -1135,34 +1262,7 @@ impl SessionInner {
                     )
                 }
             };
-            fd.set_non_blocking(true)?;
-
-            let read_from_agent = fd;
-            let write_to_agent = read_from_agent.try_clone()?;
-            let channel_id = sess.next_channel_id;
-            sess.next_channel_id += 1;
-            let info = ChannelInfo {
-                channel_id,
-                channel,
-                exit: None,
-                exited: false,
-                descriptors: [
-                    DescriptorState {
-                        fd: Some(read_from_agent),
-                        buf: VecDeque::with_capacity(8192),
-                    },
-                    DescriptorState {
-                        fd: Some(write_to_agent),
-                        buf: VecDeque::with_capacity(8192),
-                    },
-                    DescriptorState {
-                        fd: None,
-                        buf: VecDeque::with_capacity(8192),
-                    },
-                ],
-            };
-            sess.channels.insert(channel_id, info);
-            Ok(())
+            sess.attach_stream_channel(channel, fd)
         }
         while let Some(channel) = sess.accept_agent_forward() {
             if let Err(err) = process_one(self, channel) {
@@ -1243,6 +1343,7 @@ impl SessionInner {
             channel,
             exit: Some(exit_tx),
             exited: false,
+            stream_channel: false,
             descriptors: [
                 DescriptorState {
                     fd: Some(read_from_stdin),
@@ -1380,6 +1481,19 @@ where
         log::error!("{}: {:#}", what, err);
     }
     Ok(true)
+}
+
+fn socket_from_descriptor(fd: FileDescriptor) -> Socket {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{FromRawFd, IntoRawFd};
+        unsafe { Socket::from_raw_fd(fd.into_raw_fd()) }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawSocket, IntoRawSocket};
+        unsafe { Socket::from_raw_socket(fd.into_raw_socket()) }
+    }
 }
 
 /// A little helper to ensure the Child process is killed on Drop.

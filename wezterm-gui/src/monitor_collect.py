@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 
 def number(value):
@@ -249,41 +250,68 @@ def sample():
     return data
 
 
+STOP_GRACE_SECONDS = 3
+TERM_PENDING = 'Exit requested; waiting for process'
+KILL_PENDING = 'SIGKILL sent; waiting for process'
+
+
+def current_members():
+    live = run_smi()
+    if not live['processes_available']:
+        raise RuntimeError('Cannot verify current NPU process membership.')
+    return {p['pid'] for p in live['processes']}
+
+
+def signal_member(backend, target, members, sig):
+    pid = target['pid']
+    if pid not in members:
+        return 'No longer reported by NPU'
+    fd = None
+    try:
+        fd = backend.open(pid)
+        if identity(pid) != target['token']:
+            return 'Process identity changed; skipped'
+        backend.send(fd, sig)
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        if poll.poll(0):
+            return 'Exited'
+        return TERM_PENDING if sig == signal.SIGTERM else KILL_PENDING
+    except (FileNotFoundError, ProcessLookupError):
+        return 'Process no longer exists'
+    except (OSError, RuntimeError) as error:
+        return str(error)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def terminate(targets):
     backend, reason = process_control()
     if backend is None:
         raise RuntimeError(reason)
-    live = run_smi()
-    if not live['processes_available']:
-        raise RuntimeError('Cannot verify current NPU process membership.')
-    members = {p['pid'] for p in live['processes']}
-    if not targets or len({t.get('pid') for t in targets}) != len(targets):
-        raise RuntimeError('Empty or duplicate process selection.')
-    if any(type(t.get('pid')) is not int or t['pid'] <= 1 or not isinstance(t.get('token'), str) or not t['token'] for t in targets):
+    if not targets or any(type(t.get('pid')) is not int or t['pid'] <= 1
+                          or not isinstance(t.get('token'), str) or not t['token'] for t in targets):
         raise RuntimeError('Invalid process identity in confirmation.')
-    result, seen = [], set()
-    for target in targets:
-        pid, token = target['pid'], target['token']
-        if type(pid) is not int or pid <= 1 or pid in seen or not isinstance(token, str) or not token:
-            raise RuntimeError('Invalid process identity in confirmation.')
-        seen.add(pid)
-        fd = None
+    if len({t['pid'] for t in targets}) != len(targets):
+        raise RuntimeError('Duplicate process selection.')
+    members = current_members()
+    results = [dict(pid=t['pid'], token=t['token'],
+                    status=signal_member(backend, t, members, signal.SIGTERM)) for t in targets]
+    pending = [r for r in results if r['status'] == TERM_PENDING]
+    if pending:
+        # One grace period for the whole batch. Revalidate both membership
+        # and process identity before escalating each confirmed target.
+        time.sleep(STOP_GRACE_SECONDS)
         try:
-            if pid not in members:
-                raise RuntimeError('No longer an NPU process; skipped')
-            fd = backend.open(pid)
-            if identity(pid) != token:
-                raise RuntimeError('Process identity changed; skipped')
-            backend.send(fd, signal.SIGTERM)
-            exited = bool(select.select([fd], [], [], 0)[0])
-            status = 'Exited' if exited else 'Exit requested; waiting for process'
-        except (OSError, RuntimeError) as error:
-            status = str(error)
-        finally:
-            if fd is not None:
-                os.close(fd)
-        result.append(dict(pid=pid, status=status))
-    return result
+            members = current_members()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            for result in pending:
+                result['status'] = 'SIGTERM sent; could not verify target for SIGKILL: ' + str(error)
+        else:
+            for result in pending:
+                result['status'] = signal_member(backend, result, members, signal.SIGKILL)
+    return results
 
 
 def main():

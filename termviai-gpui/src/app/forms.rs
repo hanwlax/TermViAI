@@ -195,7 +195,7 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .child(h.label.clone())
-                            .child(self.muted(format!("{}@{}", h.username, h.endpoint()))),
+                            .child(self.mono(format!("{}@{}", h.username, h.endpoint()))),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let Some(f) = s.drawer.as_ref() else { return };
@@ -232,7 +232,7 @@ impl AppView {
                     .border_t_1()
                     .border_color(self.c(self.col().line))
                     .child(
-                        self.action_button(
+                        self.icon_label_button(
                             "monitor-added-disclosure",
                             format!("Already in Monitor · {}", added.len()),
                             if f.show_added {
@@ -266,7 +266,7 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(self.muted(h.label.clone()))
-                                .child(self.muted(h.endpoint())),
+                                .child(self.mono(h.endpoint())),
                         )
                         .child(self.muted("Added"))
                 }));
@@ -288,6 +288,11 @@ impl AppView {
             key: String::new(),
             identity: String::new(),
             group: self.group.clone(),
+            chain_open: false,
+            chain: Vec::new(),
+            legacy_jump: String::new(),
+            chain_editor: None,
+            auth_hop: 0,
             group_list_open: false,
             highlighted_group: None,
             selected: vec![],
@@ -311,6 +316,8 @@ impl AppView {
                     group_id: self.group.clone(),
                     ..Host::default()
                 });
+                f.chain = h.chain.clone();
+                f.legacy_jump = h.jump_host.clone();
                 f.mode = h.authentication_mode();
                 f.key = h.key_label.clone();
                 f.keychain = !h.key_label.is_empty();
@@ -356,7 +363,10 @@ impl AppView {
                 ];
             }
             FormKind::Auth(id) => {
-                let h = self.panes[id].host.clone().unwrap_or_default();
+                let session = &self.panes[id].session;
+                f.auth_hop = session.auth.view().hop;
+                let h = session.route.get(f.auth_hop).cloned().unwrap_or_default();
+                f.mode = h.authentication_mode();
                 fields = vec![
                     ("user", h.username, "Username", false),
                     ("password", String::new(), "Password", true),
@@ -557,6 +567,15 @@ impl AppView {
         cx.notify();
     }
     pub(super) fn close_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.drawer {
+            if let Some(editor) = &mut f.chain_editor {
+                if editor.picks.take().is_none() {
+                    f.chain_editor = None;
+                }
+                cx.notify();
+                return;
+            }
+        }
         if self
             .drawer
             .as_ref()
@@ -695,6 +714,10 @@ impl AppView {
             .child(
                 Input::new(input)
                     .bg(self.c(self.col().field))
+                    .when(
+                        matches!(key, "address" | "port" | "local" | "remote" | "path"),
+                        |i| i.font_family("JetBrains Mono"),
+                    )
                     .when(key == "password", |i| i.mask_toggle())
                     .when(f.field_errors.contains_key(key), |i| {
                         i.border_color(self.c(self.col().red))
@@ -725,40 +748,22 @@ impl AppView {
                     .child("Authentication"),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .p_1()
-                    .rounded_md()
-                    .bg(self.c(self.col().field))
-                    .children(
-                        [
-                            (Authentication::Password, "Password"),
-                            (Authentication::Key, "SSH Key"),
-                            (Authentication::Identity, "Identity"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (mode, label))| {
-                            div()
-                                .id(("auth-mode", i))
-                                .flex_1()
-                                .py_2()
-                                .rounded_md()
-                                .flex()
-                                .justify_center()
-                                .cursor_pointer()
-                                .when(f.mode == mode, |d| {
-                                    d.bg(self.c(self.col().soft))
-                                        .text_color(self.c(self.col().accent))
-                                })
-                                .hover(|s| s.bg(self.c(self.col().hover)))
-                                .child(label)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.edit_form(pane, |f| f.mode = mode, cx)
-                                }))
-                        }),
-                    ),
+                self.segments().children(
+                    [
+                        (Authentication::Password, "Password"),
+                        (Authentication::Key, "SSH Key"),
+                        (Authentication::Identity, "Identity"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (mode, label))| {
+                        self.segment(("auth-mode", i), label, f.mode == mode)
+                            .flex_1()
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.edit_form(pane, |f| f.mode = mode, cx)
+                            }))
+                    }),
+                ),
             );
         match f.mode {
             Authentication::Password => {
@@ -909,12 +914,53 @@ impl AppView {
         match &f.kind {
             FormKind::Host(_) => {
                 body = body
-                    .child(self.field(f, "label", "Label"))
-                    .child(self.field(f, "address", "Address"))
-                    .child(self.field(f, "port", "Port"))
-                    .child(self.authentication_fields(f, pane, cx))
-                    .child(div().text_size(px(12.)).child("Group"))
-                    .child(self.group_picker(f, cx));
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.field(f, "label", "Label")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Group"),
+                                    )
+                                    .child(self.group_picker(f, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(self.field(f, "address", "Address")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(92.))
+                                    .flex_shrink_0()
+                                    .child(self.field(f, "port", "Port")),
+                            ),
+                    )
+                    .child(self.chain_section(f, cx))
+                    .child(self.authentication_fields(f, pane, cx));
             }
             FormKind::Auth(_) => body = body.child(self.authentication_fields(f, pane, cx)),
             FormKind::Key(_) => {
@@ -1334,13 +1380,13 @@ impl AppView {
                             .py_1(),
                         )
                     });
-                // Group is the last field. Open toward the form so Save stays accessible.
+                // Group shares the first row with Label. Open the list below the field.
                 d.child(deferred(
                     div()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom(relative(1.))
+                        .top(relative(1.))
                         .occlude()
                         .bg(self.c(self.col().card))
                         .rounded_md()
@@ -1397,8 +1443,8 @@ impl AppView {
             .min_w_0()
             .rounded_lg()
             .border_1()
-            .border_color(self.c(self.col().accent))
-            .bg(self.c(self.col().card))
+            .border_color(self.c(self.col().border_strong))
+            .bg(self.c(self.col().elevated))
             .p_3()
             .flex()
             .flex_col()
@@ -1411,16 +1457,16 @@ impl AppView {
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        self.button("save-credential", "Save")
+                        self.primary_button("save-credential", "Save")
                             .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
                     )
                     .child(
-                        self.button("cancel-credential", "Cancel")
+                        self.ghost_button("cancel-credential", "Cancel")
                             .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
                     )
                     .when_some(delete, |d, action| {
                         d.child(
-                            self.button("delete-credential", "Delete")
+                            self.danger_button("delete-credential", "Delete")
                                 .text_color(self.c(self.col().red))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.confirm = Some(action.clone());
@@ -1460,16 +1506,15 @@ impl AppView {
                         .items_center()
                         .gap_2()
                         .child(
-                            self.button("save", "Save")
+                            self.primary_button("save", "Save")
                                 .min_w(px(80.))
-                                .h(px(38.))
-                                .bg(self.c(self.col().soft))
+                                .h(px(32.))
                                 .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
                         )
                         .child(
-                            self.button("cancel", "Cancel")
+                            self.ghost_button("cancel", "Cancel")
                                 .min_w(px(80.))
-                                .h(px(38.))
+                                .h(px(32.))
                                 .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
                         ),
                 );
@@ -1481,6 +1526,10 @@ impl AppView {
                 .into_any_element();
         }
         let title = match &f.kind {
+            FormKind::Host(_) if f.chain_editor.as_ref().is_some_and(|e| e.picks.is_some()) => {
+                "Add a Host"
+            }
+            FormKind::Host(_) if f.chain_editor.is_some() => "Host Chaining",
             FormKind::Host(Some(_)) => "Edit Host",
             FormKind::Host(None) => "Add Host",
             FormKind::Key(Some(_)) => "Edit Key",
@@ -1509,8 +1558,16 @@ impl AppView {
             .iter()
             .filter(|h| self.monitor.can_select(h, replacement) && self.store.hosts.contains(h))
             .count();
-        let save_enabled = !monitor_form || selected_count > 0;
-        let save_label = if replacement.is_some() {
+        let save_enabled = (!monitor_form || selected_count > 0)
+            && !f
+                .chain_editor
+                .as_ref()
+                .and_then(|e| e.picks.as_ref())
+                .is_some_and(Vec::is_empty);
+        let save_label = if let Some(picks) = f.chain_editor.as_ref().and_then(|e| e.picks.as_ref())
+        {
+            format!("Add {}", picks.len())
+        } else if replacement.is_some() {
             "Use host".to_owned()
         } else if monitor_form {
             format!(
@@ -1523,16 +1580,117 @@ impl AppView {
         let delete = match &f.kind {
             FormKind::Key(Some(k)) => Some(Confirm::Key(k.clone())),
             FormKind::Identity(Some(i)) => Some(Confirm::Identity(i.clone())),
-            FormKind::Host(Some(h)) => Some(Confirm::Host(h.clone())),
+            FormKind::Host(Some(h)) if f.chain_editor.is_none() => Some(Confirm::Host(h.clone())),
             FormKind::Forward(Some(r)) => Some(Confirm::Forward(r.id.clone())),
             _ => None,
+        };
+        let panel = div()
+            .id("drawer-panel")
+            .relative()
+            .flex_shrink_0()
+            .occlude()
+            .w(px(380.))
+            .max_w(relative(0.92))
+            .h_full()
+            .bg(self.c(self.col().side))
+            .border_l_1()
+            .border_color(self.c(self.col().border_strong))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p_5()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        self.close("close-drawer")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        div()
+                            .id("drawer-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scrollers["drawer-scroll"])
+                            .child(div().px_5().pb_5().child(
+                                if let Some(editor) = &f.chain_editor {
+                                    self.chain_editor_view(f, editor, cx)
+                                } else {
+                                    self.form_content(f, None, cx)
+                                },
+                            )),
+                    )
+                    // Keep the scrollbar overlay out of the measured scroll content.
+                    .vertical_scrollbar(&self.scrollers["drawer-scroll"]),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .border_t_1()
+                    .border_color(self.c(self.col().line))
+                    .flex_shrink_0()
+                    .when_some(delete, |d, action| {
+                        d.child(
+                            self.danger_button("delete-item", "Delete")
+                                .text_color(self.c(self.col().red))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.confirm = Some(action.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(monitor_form, |d| {
+                        d.child(self.muted(format!("{selected_count} selected")))
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        self.ghost_button("cancel", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
+                    )
+                    .child(
+                        self.primary_button("save", save_label)
+                            .when(!save_enabled, |d| d.opacity(0.45).cursor_default())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if save_enabled {
+                                    s.save_form(w, cx);
+                                }
+                            })),
+                    ),
+            );
+        let panel = if super::chaining::ui_animation_enabled() {
+            panel
+                .with_animation(
+                    "inspector-open",
+                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    |panel, progress| panel.left(px(380. * (1. - progress))),
+                )
+                .into_any_element()
+        } else {
+            panel.into_any_element()
         };
         div()
             .absolute()
             .inset_0()
             .flex()
-            .items_center()
-            .justify_center()
+            .justify_end()
             .child(
                 div()
                     .id("form-backdrop")
@@ -1542,102 +1700,8 @@ impl AppView {
                     .bg(rgba(0x00000066))
                     .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
             )
-            .child(
-                div()
-                    .id("drawer-panel")
-                    .relative()
-                    .flex_shrink_0()
-                    .occlude()
-                    .w(px(560.))
-                    .max_w_full()
-                    .h(relative(0.84))
-                    .max_h(px(720.))
-                    .rounded_lg()
-                    .border_1()
-                    .bg(self.c(self.col().bg))
-                    .border_color(self.c(self.col().line))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .p_5()
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                self.close("close-drawer")
-                                    .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("drawer-scroll")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scrollers["drawer-scroll"])
-                                    .child(
-                                        div().px_5().pb_5().child(self.form_content(f, None, cx)),
-                                    ),
-                            )
-                            // Keep the scrollbar overlay out of the measured scroll content.
-                            .vertical_scrollbar(&self.scrollers["drawer-scroll"]),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .p_4()
-                            .border_t_1()
-                            .border_color(self.c(self.col().line))
-                            .flex_shrink_0()
-                            .when_some(delete, |d, action| {
-                                d.child(
-                                    self.button("delete-item", "Delete")
-                                        .text_color(self.c(self.col().red))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            s.confirm = Some(action.clone());
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .when(monitor_form, |d| {
-                                d.child(self.muted(format!("{selected_count} selected")))
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                self.button("cancel", "Cancel")
-                                    .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
-                            )
-                            .child(
-                                self.button("save", save_label)
-                                    .when(!save_enabled, |d| d.opacity(0.45).cursor_default())
-                                    .when(save_enabled, |d| {
-                                        d.hover(|d| {
-                                            d.bg(self.c(self.col().soft))
-                                                .text_color(self.c(self.col().accent))
-                                        })
-                                    })
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        if save_enabled {
-                                            s.save_form(w, cx);
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
+            .overflow_hidden()
+            .child(panel)
             .into_any_element()
     }
     fn rename_saved_workspace(&mut self, id: &str, name: &str) -> anyhow::Result<()> {
@@ -1654,6 +1718,14 @@ impl AppView {
     }
 
     pub(super) fn save_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .drawer
+            .as_ref()
+            .is_some_and(|f| f.chain_editor.is_some())
+        {
+            self.accept_chain_editor(cx);
+            return;
+        }
         let Some(f) = self.drawer.clone() else { return };
         let errors = self.validate_form_fields(&f, cx);
         if let Some(form) = &mut self.drawer {
@@ -1673,6 +1745,12 @@ impl AppView {
                     let mut h = original.clone().unwrap_or_default();
                     h.label = self.input(&f, "label", cx);
                     h.address = self.input(&f, "address", cx);
+                    h.chain = f.chain.clone();
+                    h.jump_host = f.legacy_jump.clone();
+                    h.chain_id = original
+                        .as_ref()
+                        .map(Host::chain_key)
+                        .unwrap_or_else(new_credential_id);
                     h.port = self
                         .input(&f, "port", cx)
                         .parse()
@@ -1723,6 +1801,19 @@ impl AppView {
                             s.assign_host_group(&mut h, &group_text, original.as_ref())?;
                         }
                         if let Some(original) = original {
+                            if original.chain_id.is_empty()
+                                && s.hosts
+                                    .iter()
+                                    .filter(|entry| entry.chain_key() == h.chain_id)
+                                    .take(2)
+                                    .count()
+                                    > 1
+                            {
+                                h.chain_id = new_credential_id();
+                            }
+                        }
+                        let chain_key = h.chain_key();
+                        if let Some(original) = original {
                             let i = s
                                 .hosts
                                 .iter()
@@ -1732,7 +1823,7 @@ impl AppView {
                         } else {
                             s.hosts.push(h);
                         }
-                        Ok(())
+                        s.validate_chain_dependents(&chain_key)
                     });
                     if result.is_err() {
                         if let Some(id) = created {

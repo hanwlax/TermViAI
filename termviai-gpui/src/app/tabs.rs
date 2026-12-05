@@ -61,7 +61,7 @@ struct Entry {
     name: String,
     detail: String,
     search: String,
-    offline: bool,
+    status: Option<PaneStatus>,
     grouped: bool,
 }
 impl AppView {
@@ -504,9 +504,7 @@ impl AppView {
                     search: format!("{} {}", t.name, detail).to_lowercase(),
                     name: t.name.clone(),
                     detail,
-                    offline: members
-                        .iter()
-                        .any(|id| self.panes.get(id).is_some_and(|p| !p.session.online())),
+                    status: Some(self.pane_counts(&members).status()),
                     grouped: members.len() > 1,
                 }
             })
@@ -517,7 +515,7 @@ impl AppView {
                 name: "New Tab".into(),
                 detail: "Choose a host".into(),
                 search: "new tab choose a host".into(),
-                offline: false,
+                status: None,
                 grouped: false,
             });
         }
@@ -926,6 +924,7 @@ impl AppView {
                     .cursor_pointer()
                     .when(i == self.tab_picker_index, |d| {
                         d.border_color(self.c(self.col().accent))
+                            .bg(self.c(self.col().soft))
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
                     .child(
@@ -956,14 +955,21 @@ impl AppView {
                                             .truncate()
                                             .text_size(px(11.))
                                             .text_color(self.c(self.col().muted))
+                                            .font_family("JetBrains Mono")
                                             .child(entry.detail),
                                     ),
                             )
-                            .when(entry.offline, |d| {
-                                d.child(
-                                    div().size(px(5.)).rounded_full().bg(self.c(self.col().red)),
-                                )
-                            })
+                            .when_some(
+                                entry.status.filter(|s| *s != PaneStatus::Online),
+                                |d, status| {
+                                    d.child(
+                                        div()
+                                            .size(px(5.))
+                                            .rounded_full()
+                                            .bg(self.c(self.status_color(status))),
+                                    )
+                                },
+                            )
                             .when(current, |d| {
                                 d.child(
                                     div()
@@ -1007,16 +1013,16 @@ impl AppView {
             .id("all-tabs-panel")
             .occlude()
             .absolute()
-            .top(px(48.))
+            .top(px(40.))
             .right(px(160.))
             .w(px(340.))
             .max_h(w.viewport_size().height - px(64.))
             .p_3()
-            .rounded_lg()
+            .rounded(px(10.))
             .shadow_lg()
-            .bg(self.c(self.col().card))
+            .bg(self.c(self.col().elevated))
             .border_1()
-            .border_color(self.c(self.col().line))
+            .border_color(self.c(self.col().border_strong))
             .flex()
             .flex_col()
             .gap_2()

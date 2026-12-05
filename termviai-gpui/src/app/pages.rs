@@ -19,11 +19,27 @@ impl AppView {
             .filter(|h| self.matches_host(h, query, group))
             .collect();
         let host_count = hosts.len();
+        let online: HashSet<_> = self
+            .panes
+            .values()
+            .filter(|p| p.session.online())
+            .filter_map(|p| p.host.as_ref().map(Host::chain_key))
+            .collect();
         let grid =
             Self::card_grid(columns).children(hosts.into_iter().enumerate().map(|(i, h)| {
                 let connect = h.clone();
                 let menu = h.clone();
                 let selected = self.host_selection.contains(h);
+                let connected = online.contains(&h.chain_key());
+                let auth = if !h.chain.is_empty() || !h.jump_host.is_empty() {
+                    Some("Jump")
+                } else {
+                    h.authentication.map(|auth| match auth {
+                        Authentication::Password => "Password",
+                        Authentication::Key => "SSH Key",
+                        Authentication::Identity => "Identity",
+                    })
+                };
                 self.asset_card(("host", i), IconName::SquareTerminal)
                     .group("host-card")
                     .when(selected, |d| {
@@ -39,12 +55,23 @@ impl AppView {
                             .gap_1()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(h.label.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(h.label.clone()),
+                                    )
+                                    .when(connected, |d| {
+                                        d.child(self.status_dot(self.col().green))
+                                    }),
                             )
                             .child(
-                                self.muted(if h.username.is_empty() {
+                                self.mono(if h.username.is_empty() {
                                     h.address.clone()
                                 } else {
                                     format!("{}@{}", h.username, h.address)
@@ -52,6 +79,7 @@ impl AppView {
                                 .truncate(),
                             ),
                     )
+                    .when_some(auth, |d, auth| d.child(self.badge(auth)))
                     .when(selected, |d| {
                         d.child(
                             Icon::new(IconName::CircleCheck)
@@ -61,6 +89,8 @@ impl AppView {
                     })
                     .child(
                         self.icon(("host-menu", i), IconName::Ellipsis)
+                            .opacity(0.55)
+                            .group_hover("host-card", |d| d.opacity(1.))
                             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 s.menu = Some((MenuKind::Host(menu.clone()), e.position()));
@@ -123,7 +153,7 @@ impl AppView {
     }
 
     pub(super) fn tool_header(&self, window: &Window) -> Div {
-        self.tool_content(window).py_3().gap_2().items_start()
+        self.tool_content(window).py_2().gap_2().items_start()
     }
 
     pub(super) fn tool_page(&self, id: &'static str, header: Div, body: Div) -> Div {
@@ -137,7 +167,6 @@ impl AppView {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .bg(self.c(self.col().hover))
                     .border_b_1()
                     .border_color(self.c(self.col().line))
                     .child(header),
@@ -146,7 +175,13 @@ impl AppView {
     }
 
     pub(super) fn add_button(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
-        self.toolbar_button(id, label, IconName::Plus)
+        self.primary_button(id, "")
+            .gap_1()
+            .child(Icon::new(IconName::Plus).size(px(15.)))
+            .child(label)
+            .focusable()
+            .tab_stop(true)
+            .focus(|d| d.border_color(self.c(self.col().accent)))
     }
 
     fn toolbar_button(
@@ -158,12 +193,7 @@ impl AppView {
         let colors = self.col();
         self.icon_label_button(id, label, icon)
             .min_w(px(96.))
-            .h(px(38.))
-            .bg(self.c(colors.add))
-            .border_color(self.c(colors.add_border))
-            .text_color(self.c(colors.text))
-            .hover(|d| d.bg(self.c(colors.add_hover)))
-            .active(|d| d.bg(self.c(colors.add_pressed)))
+            .hover(|d| d.bg(self.c(colors.hover)))
             .focusable()
             .tab_stop(true)
             .focus(|d| {
@@ -209,10 +239,12 @@ impl AppView {
 
     fn asset_icon(&self, icon: Icon) -> Div {
         div()
-            .size(px(32.))
+            .size(px(30.))
             .flex_shrink_0()
-            .rounded_md()
-            .bg(self.c(self.col().soft))
+            .rounded(px(7.))
+            .bg(self.c(self.col().field))
+            .border_1()
+            .border_color(self.c(self.col().line))
             .flex()
             .items_center()
             .justify_center()
@@ -230,7 +262,7 @@ impl AppView {
             .id(id)
             .w_full()
             .min_w_0()
-            .min_h(px(72.))
+            .min_h(px(66.))
             .p_3()
             .flex()
             .items_center()
@@ -238,9 +270,12 @@ impl AppView {
             .bg(self.c(self.col().card))
             .border_1()
             .border_color(self.c(self.col().line))
-            .rounded_lg()
+            .rounded(px(10.))
             .cursor_pointer()
-            .hover(|d| d.bg(self.c(self.col().hover)))
+            .hover(|d| {
+                d.bg(self.c(self.col().hover))
+                    .border_color(self.c(self.col().border_strong))
+            })
             .child(self.asset_icon(icon))
             .child(
                 div()
@@ -255,7 +290,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name.to_owned()),
                     )
-                    .child(self.muted(detail.to_owned()).truncate()),
+                    .child(self.mono(detail.to_owned()).truncate()),
             )
             .child(
                 Icon::new(IconName::Settings2)
@@ -324,18 +359,75 @@ impl AppView {
                 .on_click(cx.listener(|s, _, w, cx| s.open_selected_hosts(w, cx))),
             )
             .child(
-                self.button("clear-selected-hosts", "Clear")
+                self.ghost_button("clear-selected-hosts", "Clear")
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.host_selection.clear();
                         cx.notify();
                     })),
             )
     }
-    pub(super) fn hosts_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let columns = Self::card_columns(self.tool_content_width(w), ASSET_CARD_MIN_WIDTH);
-        let query = self.hosts_search.read(cx).value().trim().to_lowercase();
-        let group = self.group.clone();
-        let in_group = !group.is_empty();
+    fn host_group_pill(
+        &self,
+        g: &HostGroup,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = g.id.clone();
+        let menu = g.clone();
+        let count = self
+            .store
+            .hosts
+            .iter()
+            .filter(|h| self.store.host_in_group(h, &id))
+            .count();
+        div()
+            .id(SharedString::from(format!("group-pill-{id}")))
+            .group("group-card")
+            .max_w_full()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_3()
+            .pr_1()
+            .rounded_full()
+            .bg(self.c(self.col().card))
+            .border_1()
+            .border_color(self.c(self.col().line))
+            .cursor_pointer()
+            .hover(|d| {
+                d.bg(self.c(self.col().hover))
+                    .border_color(self.c(self.col().border_strong))
+            })
+            .when(selected, |d| {
+                d.bg(self.c(self.col().soft))
+                    .border_color(self.c(self.col().accent))
+                    .hover(|d| d.border_color(self.c(self.col().accent)))
+            })
+            .child(div().min_w_0().truncate().child(g.name.clone()))
+            .child(self.mono(format!("({count})")))
+            .child(
+                self.icon(
+                    SharedString::from(format!("group-menu-{id}")),
+                    IconName::Ellipsis,
+                )
+                .size(px(20.))
+                .opacity(0.)
+                .group_hover("group-card", |d| d.opacity(1.))
+                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    s.menu = Some((MenuKind::Group(menu.clone()), e.position()));
+                    cx.notify();
+                })),
+            )
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.clear_page_search(w, cx);
+                s.group = id.clone();
+                cx.notify();
+            }))
+    }
+
+    fn host_group_path(&self, trail: &[&HostGroup], cx: &mut Context<Self>) -> Div {
         let mut crumb = div().flex().flex_wrap().items_center().gap_1().child(
             div()
                 .id("all-hosts")
@@ -352,7 +444,7 @@ impl AppView {
                     cx.notify();
                 })),
         );
-        for g in self.store.group_trail(&group) {
+        for g in trail {
             let id = g.id.clone();
             crumb = crumb
                 .child(
@@ -377,15 +469,20 @@ impl AppView {
                         })),
                 );
         }
-        let title = div()
-            .w_full()
-            .flex_wrap()
-            .flex()
-            .justify_between()
-            .items_center()
-            .gap_4()
-            .child(self.title("Hosts"))
-            .child(self.selection_actions(cx));
+        crumb
+    }
+
+    pub(super) fn hosts_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let columns = Self::card_columns(self.tool_content_width(w), ASSET_CARD_MIN_WIDTH);
+        let query = self.hosts_search.read(cx).value().trim().to_lowercase();
+        let group = self.group.clone();
+        let in_group = !group.is_empty();
+        let trail = self.store.group_trail(&group);
+        let children = if in_group {
+            self.store.child_groups(&group)
+        } else {
+            Vec::new()
+        };
         let add = self
             .add_button("hosts-add", "Add")
             .child(Icon::new(IconName::ChevronDown).size(px(13.)))
@@ -393,80 +490,103 @@ impl AppView {
                 s.menu = Some((MenuKind::AddHost(group.clone()), e.position()));
                 cx.notify();
             }));
-        let groups = self.store.child_groups(&self.group);
         let (host_cards, host_count) = self.host_tiles(&query, &self.group, columns, cx);
-        let actions = self.search_toolbar(w, add, &self.hosts_search, cx);
-        let header = self.tool_header(w).child(title).child(actions);
-        let body = self.tool_content(w).child(crumb)
-            .when_some(self.drawer.as_ref().filter(|f|matches!(f.kind,FormKind::Group(_))),|d,f| d.child(self.name_editor(f,cx).max_w(px(320.))))
-            .when(!groups.is_empty(), |d| {
-                d.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Groups · {}", groups.len()))).child(Self::card_grid(columns).children(
-                    groups.into_iter().enumerate().map(|(i, g)| {
-                        let id = g.id.clone();
-                        let menu = g.clone();
-                        let count = self
-                            .store
-                            .hosts
-                            .iter()
-                            .filter(|h| self.store.host_in_group(h, &id))
-                            .count();
-                        div()
-                            .id(("group", i))
-                            .group("group-card")
-                            .w_full().min_w_0().min_h(px(72.))
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .p_3()
-                            .rounded_lg()
-                            .bg(self.c(self.col().card))
-                            .border_1()
-                            .border_color(self.c(self.col().line))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(self.c(self.col().hover)))
-                            .child(
-                                self.asset_icon(Icon::new(IconName::Folder)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().truncate().child(g.name.clone()))
-                                    .child(self.muted(format!("{count} hosts"))),
-                            )
-                            .child(self.icon(("group-menu", i), IconName::Ellipsis).on_click(
-                                cx.listener(move |s, e: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    s.menu = Some((MenuKind::Group(menu.clone()), e.position()));
-                                    cx.notify();
-                                }),
-                            ))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.clear_page_search(w,cx);
-                            s.group = id.clone();
-                                cx.notify();
-                            }))
-                    }),
-                ))
+        let header = self.tool_header(w).child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(self.title("Hosts"))
+                .child(self.badge(host_count.to_string()))
+                .child(div().flex_1())
+                .child(
+                    self.search_bar(&self.hosts_search, cx)
+                        .min_w_0()
+                        .w(px(380.))
+                        .max_w_full(),
+                )
+                .child(add),
+        );
+        let pills = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                self.button(
+                    "all-hosts-pill",
+                    format!("All ({})", self.store.hosts.len()),
+                )
+                .rounded_full()
+                .h(px(28.))
+                .when(!in_group, |d| {
+                    d.bg(self.c(self.col().soft))
+                        .border_color(self.c(self.col().accent))
+                })
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.group.clear();
+                    s.clear_page_search(w, cx);
+                    cx.notify();
+                })),
+            )
+            .children(self.store.child_groups("").into_iter().map(|g| {
+                self.host_group_pill(g, trail.first().is_some_and(|root| root.id == g.id), cx)
+            }));
+        let mut body = self
+            .tool_content(w)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(pills.min_w_0().max_w_full())
+                    .child(self.selection_actions(cx)),
+            )
+            .when(trail.len() > 1 || !children.is_empty(), |d| {
+                d.child(self.host_group_path(&trail, cx))
             })
-            .when(host_count > 0, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Hosts · {host_count}"))).child(host_cards))
-            .when(host_count == 0 && self.load_error.is_empty(), |d| {
-                if !query.is_empty() {
-                    d.child(self.empty_state(IconName::Search, format!("No hosts match “{query}”"), "Try a host name, address or group.")
-                        .child(self.button("clear-host-search", "Clear search").on_click(cx.listener(|s, _, w, cx| {
-                            s.clear_page_search(w,cx);
-                        }))))
-                } else {
-                    d.child(self.empty_state(IconName::SquareTerminal,
+            .when(!children.is_empty(), |d| {
+                d.child(
+                    div().flex().flex_wrap().items_center().gap_2().children(
+                        children
+                            .into_iter()
+                            .map(|g| self.host_group_pill(g, false, cx)),
+                    ),
+                )
+            })
+            .when_some(
+                self.drawer
+                    .as_ref()
+                    .filter(|f| matches!(f.kind, FormKind::Group(_))),
+                |d, f| d.child(self.name_editor(f, cx).max_w(px(320.))),
+            );
+        if host_count > 0 {
+            body = body.child(host_cards);
+        } else if self.load_error.is_empty() {
+            let empty = if !query.is_empty() {
+                self.empty_state(
+                    IconName::Search,
+                    format!("No hosts match “{query}”"),
+                    "Try a host name, address or group.",
+                )
+                .child(
+                    self.ghost_button("clear-host-search", "Clear search")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.clear_page_search(w, cx);
+                        })),
+                )
+            } else {
+                self.empty_state(IconName::SquareTerminal,
                         if in_group { "No hosts in this group" } else { "Your first connection starts here" },
                         if in_group { "Add a host to this group to organize your connections." } else { "Save an SSH host once, then use it across terminals, Monitor and Port Forwarding." })
-                        .child(self.action_button("empty-add-host", "Add host", IconName::Plus).on_click(cx.listener(|s, _, w, cx| s.open_form(FormKind::Host(None), w, cx)))))
-                }
-            })
-            ;
+                        .child(self.action_button("empty-add-host", "Add host", IconName::Plus).on_click(cx.listener(|s, _, w, cx| s.open_form(FormKind::Host(None), w, cx))))
+            };
+            body = body.child(empty);
+        }
         self.tool_page("hosts-page", header, body)
             .into_any_element()
     }
@@ -512,13 +632,18 @@ impl AppView {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(Icon::new(IconName::CircleCheck).size(px(16.)))
+                                        .child(
+                                            Icon::new(IconName::CircleCheck)
+                                                .size(px(16.))
+                                                .text_color(self.c(self.col().green)),
+                                        )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .truncate()
                                                 .font_weight(FontWeight::SEMIBOLD)
+                                                .font_family("JetBrains Mono")
                                                 .child(endpoint.clone()),
                                         )
                                         .child(
@@ -551,7 +676,7 @@ impl AppView {
                                                 })),
                                         ),
                                 )
-                                .child(self.muted(pin).text_size(px(12.)))
+                                .child(self.mono(pin).text_size(px(12.)))
                         },
                     )),
                 )
@@ -573,11 +698,7 @@ impl AppView {
         );
         let body = self
             .tool_content(w)
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Keys · {}", self.store.keys.len())),
-            )
+            .child(self.section_label(format!("KEYS · {}", self.store.keys.len())))
             .child(
                 Self::card_grid(columns)
                     .when(
@@ -694,17 +815,20 @@ impl AppView {
             .id(id)
             .w_full()
             .min_w_0()
-            .min_h(px(72.))
+            .min_h(px(66.))
             .flex()
             .items_center()
             .gap_3()
             .p_3()
-            .rounded_lg()
+            .rounded(px(10.))
             .bg(self.c(self.col().card))
             .border_1()
             .border_color(self.c(self.col().line))
             .cursor_pointer()
-            .hover(|d| d.bg(self.c(self.col().hover)))
+            .hover(|d| {
+                d.bg(self.c(self.col().hover))
+                    .border_color(self.c(self.col().border_strong))
+            })
             .child(self.asset_icon(Icon::new(icon)))
     }
 
@@ -750,17 +874,17 @@ impl AppView {
             .child(self.title("New Tab"))
             .child(self.search_toolbar(w, local, &self.new_tab_search, cx))
             .child(self.muted("Enter user@hostname to connect, or reopen a saved workspace."));
-        let body = self
-            .tool_content(w)
-            .when(!groups.is_empty(), |d| {
-                d.child(div().font_weight(FontWeight::SEMIBOLD).child("Tab groups"))
-                    .child(
+        let body =
+            self.tool_content(w)
+                .when(!groups.is_empty(), |d| {
+                    d.child(self.section_label("TAB GROUPS")).child(
                         Self::card_grid(columns).children(groups.into_iter().enumerate().map(
                             |(i, g)| {
                                 let group = g.clone();
                                 let menu = g.clone();
                                 let count = g.tabs.len() + usize::from(g.new_tab_open);
                                 self.asset_card(("saved-tab-group", i), IconName::Folder)
+                                    .group("saved-group")
                                     .child(
                                         div()
                                             .flex_1()
@@ -776,6 +900,8 @@ impl AppView {
                                     )
                                     .child(
                                         self.icon(("saved-group-menu", i), IconName::Ellipsis)
+                                            .opacity(0.55)
+                                            .group_hover("saved-group", |d| d.opacity(1.))
                                             .on_click(cx.listener(
                                                 move |s, e: &ClickEvent, _, cx| {
                                                     cx.stop_propagation();
@@ -793,16 +919,12 @@ impl AppView {
                             },
                         )),
                     )
-            })
-            .when(!saved.is_empty(), |d| {
-                d.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Saved workspaces"),
-                )
-                .child(Self::card_grid(columns).children(
-                    saved.into_iter().enumerate().map(|(i, v)| {
-                        if let Some(f) = self.drawer.as_ref().filter(
+                })
+                .when(!saved.is_empty(), |d| {
+                    d.child(self.section_label("SAVED WORKSPACES")).child(
+                        Self::card_grid(columns).children(saved.into_iter().enumerate().map(
+                            |(i, v)| {
+                                if let Some(f) = self.drawer.as_ref().filter(
                             |f| matches!(&f.kind, FormKind::RenameWorkspace(ws) if ws.id == v.id),
                         ) {
                             return self
@@ -811,132 +933,139 @@ impl AppView {
                                 .min_w_0()
                                 .into_any_element();
                         }
-                        let open = v.clone();
-                        let remove = v.clone();
-                        self.asset_card(("workspace", i), IconName::LayoutDashboard)
-                            .group("workspace")
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().truncate().child(v.name.clone()))
+                                let open = v.clone();
+                                let remove = v.clone();
+                                self.asset_card(("workspace", i), IconName::LayoutDashboard)
+                                    .group("workspace")
                                     .child(
-                                        self.muted(format!("{} terminals", v.layout.pane_count())),
-                                    ),
-                            )
-                            .child(self.icon(("saved-menu", i), IconName::Ellipsis).on_click(
-                                cx.listener(move |s, e: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    s.menu = Some((MenuKind::Saved(remove.clone()), e.position()));
-                                    cx.notify();
-                                }),
-                            ))
-                            .on_click(
-                                cx.listener(move |s, _, w, cx| s.restore(open.clone(), w, cx)),
-                            )
-                            .into_any_element()
-                    }),
-                ))
-            })
-            .when(!recent.is_empty(), |d| {
-                d.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Recent connections"),
-                )
-                .child(Self::card_grid(columns).children(
-                    recent.into_iter().enumerate().map(|(i, v)| {
-                        let host = v.host.clone();
-                        let remove = v.clone();
-                        self.asset_card(("recent", i), IconName::SquareTerminal)
-                            .group("recent")
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().truncate().child(v.host.label.clone()))
-                                    .child(self.muted(v.host.endpoint()).truncate()),
-                            )
-                            .child(
-                                self.close(("remove-recent", i))
-                                    .tooltip(|_, cx| {
-                                        cx.new(|_| {
-                                            gpui_component::tooltip::Tooltip::new(
-                                                "Remove from recent connections",
-                                            )
-                                        })
-                                        .into()
-                                    })
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().truncate().child(v.name.clone()))
+                                            .child(self.muted(format!(
+                                                "{} terminals",
+                                                v.layout.pane_count()
+                                            ))),
+                                    )
+                                    .child(
+                                        self.icon(("saved-menu", i), IconName::Ellipsis)
+                                            .opacity(0.55)
+                                            .group_hover("workspace", |d| d.opacity(1.))
+                                            .on_click(cx.listener(
+                                                move |s, e: &ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    s.menu = Some((
+                                                        MenuKind::Saved(remove.clone()),
+                                                        e.position(),
+                                                    ));
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
                                     .on_click(cx.listener(move |s, _, w, cx| {
-                                        cx.stop_propagation();
-                                        s.clear_page_search(w, cx);
-                                        let result = s.workspaces.remove_recent(&remove);
-                                        s.notify_error(result, cx);
-                                    })),
-                            )
-                            .on_click(
-                                cx.listener(move |s, _, w, cx| {
-                                    s.connect(Some(host.clone()), w, cx)
-                                }),
-                            )
-                    }),
-                ))
-            })
-            .when(host_count > 0, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Saved hosts"))
-                        .child(self.selection_actions(cx)),
-                )
-                .child(host_cards)
-            })
-            .when(!has_results, |d| {
-                if query.is_empty() {
+                                        s.restore(open.clone(), w, cx)
+                                    }))
+                                    .into_any_element()
+                            },
+                        )),
+                    )
+                })
+                .when(!recent.is_empty(), |d| {
+                    d.child(self.section_label("RECENT CONNECTIONS")).child(
+                        Self::card_grid(columns).children(recent.into_iter().enumerate().map(
+                            |(i, v)| {
+                                let host = v.host.clone();
+                                let remove = v.clone();
+                                self.asset_card(("recent", i), IconName::SquareTerminal)
+                                    .group("recent")
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().truncate().child(v.host.label.clone()))
+                                            .child(self.mono(v.host.endpoint()).truncate()),
+                                    )
+                                    .child(
+                                        self.close(("remove-recent", i))
+                                            .opacity(0.55)
+                                            .group_hover("recent", |d| d.opacity(1.))
+                                            .tooltip(|_, cx| {
+                                                cx.new(|_| {
+                                                    gpui_component::tooltip::Tooltip::new(
+                                                        "Remove from recent connections",
+                                                    )
+                                                })
+                                                .into()
+                                            })
+                                            .on_click(cx.listener(move |s, _, w, cx| {
+                                                cx.stop_propagation();
+                                                s.clear_page_search(w, cx);
+                                                let result = s.workspaces.remove_recent(&remove);
+                                                s.notify_error(result, cx);
+                                            })),
+                                    )
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.connect(Some(host.clone()), w, cx)
+                                    }))
+                            },
+                        )),
+                    )
+                })
+                .when(host_count > 0, |d| {
                     d.child(
-                        self.compact_state(
-                            IconName::SquareTerminal,
-                            "No saved connections yet",
-                            "Start a local terminal or enter user@hostname.",
-                        )
-                        .child(
-                            self.button("empty-browse-hosts", "Browse hosts").on_click(
-                                cx.listener(|s, _, w, cx| s.activate_tab(Page::Hosts, w, cx)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.section_label("SAVED HOSTS"))
+                            .child(self.selection_actions(cx)),
+                    )
+                    .child(host_cards)
+                })
+                .when(!has_results, |d| {
+                    if query.is_empty() {
+                        d.child(
+                            self.compact_state(
+                                IconName::SquareTerminal,
+                                "No saved connections yet",
+                                "Start a local terminal or enter user@hostname.",
+                            )
+                            .child(
+                                self.button("empty-browse-hosts", "Browse hosts").on_click(
+                                    cx.listener(|s, _, w, cx| s.activate_tab(Page::Hosts, w, cx)),
+                                ),
                             ),
-                        ),
-                    )
-                } else {
-                    d.child(
-                        self.compact_state(
-                            IconName::Search,
-                            &format!("No results for “{query}”"),
-                            "Try another workspace, host name or address.",
                         )
-                        .child(
-                            self.button("clear-new-search", "Clear search")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.clear_page_search(w, cx);
-                                    s.new_tab_search.focus_handle(cx).focus(w);
-                                })),
-                        ),
-                    )
-                }
-            });
+                    } else {
+                        d.child(
+                            self.compact_state(
+                                IconName::Search,
+                                &format!("No results for “{query}”"),
+                                "Try another workspace, host name or address.",
+                            )
+                            .child(
+                                self.ghost_button("clear-new-search", "Clear search")
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.clear_page_search(w, cx);
+                                        s.new_tab_search.focus_handle(cx).focus(w);
+                                    })),
+                            ),
+                        )
+                    }
+                });
         self.tool_page("new-tab-page", header, body)
             .into_any_element()
     }
     pub(super) fn forwarding_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let filters = div().flex().flex_wrap().gap_2().children(
+        let filters = self.segments().children(
             [
                 (ForwardFilter::All, "All services"),
                 (ForwardFilter::Active, "Active"),
@@ -946,10 +1075,7 @@ impl AppView {
             .into_iter()
             .enumerate()
             .map(|(i, (filter, label))| {
-                self.button(("service-filter", i), label)
-                    .when(self.forward_filter == filter, |d| {
-                        d.bg(self.c(self.col().soft))
-                    })
+                self.segment(("service-filter", i), label, self.forward_filter == filter)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.forward_filter = filter;
                         cx.notify();
@@ -1038,7 +1164,7 @@ impl AppView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(v.rule.name.clone()),
                                 )
-                                .child(self.muted(format!(
+                                .child(self.badge(format!(
                                     "{}:{} → 127.0.0.1:{}",
                                     v.rule.host.label, v.rule.remote_port, v.rule.local_port
                                 )));
@@ -1105,7 +1231,7 @@ impl AppView {
                                 .w_full()
                                 .min_w_0()
                                 .p_4()
-                                .rounded_lg()
+                                .rounded(px(10.))
                                 .bg(self.c(self.col().card))
                                 .border_1()
                                 .border_color(self.c(self.col().line))
@@ -1124,7 +1250,7 @@ impl AppView {
                                             .pt_3()
                                             .border_t_1()
                                             .border_color(self.c(self.col().line))
-                                            .child(self.muted(v.rule.host.endpoint()))
+                                            .child(self.mono(v.rule.host.endpoint()))
                                             .when_some(v.last_attempt, |d, time| {
                                                 let seconds =
                                                     time.elapsed().unwrap_or_default().as_secs();

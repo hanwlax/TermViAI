@@ -64,6 +64,11 @@ impl AppView {
             .flex_shrink_0()
             .rounded_lg()
             .bg(self.c(self.col().soft))
+            .when(error, |d| {
+                d.bg(self.c(self.col().danger_bg))
+                    .border_1()
+                    .border_color(self.c(self.col().danger_border))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -131,9 +136,9 @@ impl AppView {
             .flex_shrink_0()
             .p_3()
             .rounded_lg()
-            .bg(self.c(self.col().card))
+            .bg(self.c(self.col().danger_bg))
             .border_1()
-            .border_color(self.c(self.col().line))
+            .border_color(self.c(self.col().danger_border))
             .flex()
             .items_start()
             .gap_3()
@@ -164,10 +169,10 @@ impl AppView {
         label: impl Into<SharedString>,
         icon: IconName,
     ) -> Stateful<Div> {
-        self.icon_label_button(id, label, icon).hover(|d| {
-            d.bg(self.c(self.col().soft))
-                .text_color(self.c(self.col().accent))
-        })
+        self.primary_button(id, "")
+            .gap_1()
+            .child(Icon::new(icon).size(px(15.)))
+            .child(label.into())
     }
 
     pub(super) fn icon_label_button(

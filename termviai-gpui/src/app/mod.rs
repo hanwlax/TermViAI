@@ -1,4 +1,5 @@
 mod actions;
+mod chaining;
 mod chrome;
 mod forms;
 mod monitor_view;
@@ -27,7 +28,7 @@ use termviai_gpui::{
     hosts::*,
     layout::{Layout, QuadGrip, QuadSplit, Side},
     monitor,
-    session::{self, Session},
+    session::{self, PaneStatus, Session},
     settings::Settings,
     tab_policy, tab_strip,
     theme::{Colors, Theme},
@@ -39,6 +40,56 @@ use termviai_gpui::{
 /// explicit focus changes (dialogs, tab switching, text inputs) intact.
 fn preserve_input_focus(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
     window.prevent_default();
+}
+
+#[derive(Default)]
+struct PaneCounts {
+    online: usize,
+    connecting: usize,
+    offline: usize,
+}
+impl PaneCounts {
+    fn status(&self) -> PaneStatus {
+        if self.offline > 0 {
+            PaneStatus::Offline
+        } else if self.connecting > 0 {
+            PaneStatus::Connecting
+        } else {
+            PaneStatus::Online
+        }
+    }
+
+    fn label(&self) -> String {
+        [
+            (self.online, "Online"),
+            (self.connecting, "Connecting"),
+            (self.offline, "Offline"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::{PaneCounts, PaneStatus};
+
+    #[test]
+    fn mixed_pane_status_and_counts_agree() {
+        let mut counts = PaneCounts {
+            online: 1,
+            connecting: 3,
+            offline: 0,
+        };
+        assert_eq!(counts.status(), PaneStatus::Connecting);
+        assert_eq!(counts.label(), "1 Online · 3 Connecting");
+        counts.offline = 1;
+        assert_eq!(counts.status(), PaneStatus::Offline);
+        assert_eq!(counts.label(), "1 Online · 3 Connecting · 1 Offline");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,14 +158,15 @@ pub struct Pane {
     view: Entity<TerminalView>,
     notices: Entity<crate::notice_view::NoticeView>,
     form: Option<Form>,
-    pending: Option<Pending>,
-    save_attempted: bool,
+    pending: BTreeMap<usize, Pending>,
+    show_auth_logs: bool,
     error: String,
     recorded: bool,
     auth_revision: u64,
     auth_scroll: ScrollHandle,
 }
 pub struct Pending {
+    attempted: bool,
     original: Host,
     selected: Host,
     mode: Authentication,
@@ -154,6 +206,11 @@ pub struct Form {
     key: String,
     identity: String,
     group: String,
+    chain_open: bool,
+    chain: Vec<String>,
+    legacy_jump: String,
+    chain_editor: Option<chaining::ChainEditor>,
+    auth_hop: usize,
     group_list_open: bool,
     highlighted_group: Option<usize>,
     selected: Vec<Host>,
@@ -348,12 +405,8 @@ impl AppView {
             errors.push(format!("{e:#}"));
             Settings::default()
         });
-        let hosts_search = Self::page_search_input(
-            Page::Hosts,
-            "Search hosts or connect with user@hostname",
-            window,
-            cx,
-        );
+        let hosts_search =
+            Self::page_search_input(Page::Hosts, "Search hosts or user@host", window, cx);
         let new_tab_search = Self::page_search_input(
             Page::NewTab,
             "Find a workspace, host or user@hostname",
@@ -449,6 +502,7 @@ impl AppView {
             last_tick: Instant::now(),
             quit_allowed: false,
             scrollers: [
+                "tab-groups",
                 "shortcut-settings",
                 "tab-picker",
                 "hosts-page",
@@ -458,6 +512,7 @@ impl AppView {
                 "monitor-page",
                 "monitor-detail",
                 "monitor-process",
+                "monitor-stop-results",
                 "forward-page",
                 "drawer-scroll",
                 "group-picker",
@@ -485,6 +540,24 @@ impl AppView {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+    fn pane_counts(&self, ids: &[usize]) -> PaneCounts {
+        let mut counts = PaneCounts::default();
+        for pane in ids.iter().filter_map(|id| self.panes.get(id)) {
+            match pane.session.status() {
+                PaneStatus::Online => counts.online += 1,
+                PaneStatus::Connecting => counts.connecting += 1,
+                PaneStatus::Offline => counts.offline += 1,
+            }
+        }
+        counts
+    }
+    fn status_color(&self, status: PaneStatus) -> &'static str {
+        match status {
+            PaneStatus::Online => self.col().green,
+            PaneStatus::Connecting => self.col().accent,
+            PaneStatus::Offline => self.col().red,
+        }
     }
     fn col(&self) -> &'static termviai_gpui::theme::Colors {
         self.theme.colors()
@@ -519,11 +592,27 @@ impl AppView {
         let native = gpui_component::Theme::global_mut(cx);
         native.colors.background = Colors::color(c.bg);
         native.colors.foreground = Colors::color(c.text);
-        native.colors.input = Colors::color(c.line);
+        native.colors.input = Colors::color(c.border_strong);
+        native.colors.popover = Colors::color(c.elevated);
+        native.colors.popover_foreground = Colors::color(c.text);
+        native.colors.scrollbar = gpui::transparent_black();
+        native.colors.scrollbar_thumb = Colors::color(c.border_strong);
+        native.colors.scrollbar_thumb_hover = Colors::color(c.muted);
         native.colors.ring = Colors::color(c.accent);
         native.colors.muted_foreground = Colors::color(c.muted);
         native.colors.border = Colors::color(c.line);
-        native.colors.primary = Colors::color(c.accent);
+        native.colors.primary = Colors::color(c.cta_bg);
+        native.colors.primary_foreground = Colors::color(c.cta_text);
+        native.colors.primary_hover = Colors::color(c.cta_hover);
+        native.colors.primary_active = Colors::color(c.cta_pressed);
+        native.colors.secondary = Colors::color(c.card);
+        native.colors.secondary_foreground = Colors::color(c.text);
+        native.colors.secondary_hover = Colors::color(c.hover);
+        native.colors.secondary_active = Colors::color(c.soft);
+        native.colors.list = Colors::color(c.elevated);
+        native.colors.list_hover = Colors::color(c.hover);
+        native.colors.list_active = Colors::color(c.soft);
+        native.colors.list_active_border = Colors::color(c.accent);
         native.colors.selection = Colors::color(c.input_selection);
         for p in self.panes.values() {
             p.view
@@ -548,6 +637,97 @@ impl AppView {
             .cursor_pointer()
             .hover(|s| s.bg(self.c(self.col().hover)))
             .child(label.into())
+    }
+    fn primary_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        self.button(id, label)
+            .bg(self.c(self.col().cta_bg))
+            .border_color(transparent_black())
+            .text_color(self.c(self.col().cta_text))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(|d| d.bg(self.c(self.col().cta_hover)))
+            .active(|d| d.bg(self.c(self.col().cta_pressed)))
+    }
+    fn ghost_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        self.button(id, label)
+            .bg(transparent_black())
+            .border_0()
+            .text_color(self.c(self.col().muted))
+            .hover(|d| {
+                d.bg(self.c(self.col().hover))
+                    .text_color(self.c(self.col().text))
+            })
+    }
+    fn danger_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        self.button(id, label)
+            .bg(self.c(self.col().danger_bg))
+            .border_color(self.c(self.col().danger_border))
+            .text_color(self.c(self.col().danger_text))
+            .hover(|d| d.bg(self.c(self.col().danger_hover)))
+    }
+    fn segments(&self) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .p(px(3.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.c(self.col().line))
+            .bg(self.c(self.col().field))
+    }
+    fn segment(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+    ) -> Stateful<Div> {
+        self.ghost_button(id, label)
+            .h(px(26.))
+            .px_2()
+            .border_1()
+            .border_color(transparent_black())
+            .when(selected, |d| {
+                d.bg(self.c(self.col().card))
+                    .border_color(self.c(self.col().border_strong))
+                    .text_color(self.c(self.col().text))
+                    .shadow_sm()
+            })
+    }
+    fn mono(&self, label: impl Into<SharedString>) -> Div {
+        self.muted(label).font_family("JetBrains Mono")
+    }
+    fn badge(&self, label: impl Into<SharedString>) -> Div {
+        self.mono(label)
+            .text_size(px(11.))
+            .whitespace_nowrap()
+            .px_2()
+            .rounded_full()
+            .bg(self.c(self.col().field))
+            .border_1()
+            .border_color(self.c(self.col().line))
+    }
+    fn section_label(&self, label: impl Into<SharedString>) -> Div {
+        self.muted(label)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+    }
+    fn status_dot(&self, color: &str) -> Div {
+        div()
+            .size(px(6.))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(self.c(color))
     }
     fn icon(&self, id: impl Into<ElementId>, icon: IconName) -> Stateful<Div> {
         div()
@@ -583,7 +763,7 @@ impl AppView {
     }
     fn title(&self, label: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(24.))
+            .text_size(px(20.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(label.into())
     }
