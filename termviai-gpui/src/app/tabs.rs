@@ -592,6 +592,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         use termviai_gpui::terminal_keys::Shortcut::*;
+        if action == CommandPalette && self.drawer.is_none() && self.confirm.is_none() {
+            if !held {
+                self.open_palette(w, cx);
+            }
+            return true;
+        }
         if self.page == Page::Monitor
             && matches!(action, Copy | Paste)
             && self.drawer.is_none()

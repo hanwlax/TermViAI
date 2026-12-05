@@ -583,7 +583,7 @@ impl AppView {
             .map(|h| h.label.clone())
             .unwrap_or_else(|| "Local terminal".into())
     }
-    fn refresh_tab_names(&mut self) {
+    pub(super) fn refresh_tab_names(&mut self) {
         let names = self
             .tabs
             .iter()

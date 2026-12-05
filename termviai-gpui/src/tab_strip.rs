@@ -21,6 +21,13 @@ pub fn bindings() -> Vec<KeyBinding> {
             keys.push(KeyBinding::new(key, NoAction, Some(context)));
         }
     }
+    for key in ["up", "down", "enter", "shift-enter", "escape"] {
+        keys.push(KeyBinding::new(
+            key,
+            NoAction,
+            Some("TermViAICommandPalette > Input"),
+        ));
+    }
     keys
 }
 

@@ -272,6 +272,57 @@ mod tests {
         );
     }
     #[test]
+    fn command_palette_escape_restores_the_active_terminal() {
+        use gpui::Focusable;
+        native_test(
+            "command_palette_escape_restores_the_active_terminal",
+            |cx| {
+                cx.bind_keys(termviai_gpui::tab_strip::bindings());
+                let mut app = None;
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            show: false,
+                            focus: false,
+                            ..Default::default()
+                        },
+                        |w, cx| {
+                            let view = cx.new(|cx| AppView::new(w, cx));
+                            view.update(cx, |s, cx| s.connect(None, w, cx));
+                            app = Some(view.clone());
+                            cx.new(|cx| gpui_component::Root::new(view, w, cx))
+                        },
+                    )
+                    .unwrap();
+                let app = app.unwrap();
+                let state = app.read(cx);
+                let pane = &state.panes[&state.focused.unwrap()];
+                let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !pane.session.online() {
+                    assert!(std::time::Instant::now() < limit);
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                cx.update_window(window.into(), |_, w, cx| {
+                    w.draw(cx).clear();
+                    w.dispatch_keystroke(gpui::Keystroke::parse("ctrl-shift-p").unwrap(), cx);
+                    assert!(app.read(cx).palette.is_some());
+                    w.draw(cx).clear();
+                    w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+                    let s = app.read(cx);
+                    assert!(
+                        s.palette.is_none()
+                            && s.panes[&s.focused.unwrap()]
+                                .view
+                                .focus_handle(cx)
+                                .is_focused(w)
+                    );
+                })
+                .unwrap();
+                cx.quit();
+            },
+        );
+    }
+    #[test]
     fn settings_scroll_range_tracks_visible_controls() {
         native_test("settings_scroll_range_tracks_visible_controls", |cx| {
             for (width, height, overflows) in [

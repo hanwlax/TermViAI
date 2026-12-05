@@ -1744,6 +1744,12 @@ impl Render for AppView {
             .key_context("TermViAI")
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 let k = &e.keystroke;
+                if s.palette.is_some() {
+                    if s.palette_key(e, w, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if s.shortcut_editor_key(e, w, cx) {
                     cx.stop_propagation();
                     return;
@@ -2009,5 +2015,6 @@ impl Render for AppView {
             .child(self.tab_picker_view(w, cx))
             .child(self.menu_view(w, cx))
             .child(self.confirm_view(cx))
+            .child(self.palette_view(cx))
     }
 }

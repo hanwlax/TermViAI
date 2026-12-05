@@ -5,6 +5,7 @@ mod forms;
 mod monitor_panel;
 mod monitor_view;
 mod pages;
+mod palette;
 mod shortcut_settings;
 mod states;
 mod tabs;
@@ -324,6 +325,7 @@ pub struct AppView {
     shortcut_keys_down: HashSet<String>,
     toast: Option<(u64, String)>,
     toast_epoch: u64,
+    palette: Option<palette::CommandPalette>,
     tab_picker: bool,
     tab_picker_index: usize,
     monitor: monitor::Monitor,
@@ -512,6 +514,7 @@ impl AppView {
             shortcut_keys_down: HashSet::new(),
             toast: None,
             toast_epoch: 0,
+            palette: None,
             tab_picker: false,
             tab_picker_index: 0,
             monitor: monitor::Monitor::load(),
