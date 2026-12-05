@@ -12,6 +12,11 @@ pub enum Shortcut {
     CycleTab { reverse: bool },
     CycleGroup { reverse: bool },
     FocusPane(Side),
+    CommandPalette,
+    ZoomPane,
+    SplitRight,
+    SplitDown,
+    FindInTerminal,
     ToggleMember,
     ToggleBroadcast,
     Copy,
@@ -108,6 +113,40 @@ pub const ROWS: &[ShortcutRow] = &[
         ],
     },
     ShortcutRow {
+        section: "Navigation",
+        title: "Command palette",
+        summary: "Ctrl + Shift + P",
+        slots: &[Slot::new(
+            "nav.command_palette",
+            "ctrl-shift-p",
+            CommandPalette,
+        )],
+    },
+    ShortcutRow {
+        section: "Terminal panes",
+        title: "Zoom focused pane",
+        summary: "Ctrl + Shift + Z",
+        slots: &[Slot::new("pane.zoom", "ctrl-shift-z", ZoomPane)],
+    },
+    ShortcutRow {
+        section: "Terminal panes",
+        title: "Split right",
+        summary: "Ctrl + Shift + D",
+        slots: &[Slot::new("pane.split_right", "ctrl-shift-d", SplitRight)],
+    },
+    ShortcutRow {
+        section: "Terminal panes",
+        title: "Split down",
+        summary: "Ctrl + Shift + E",
+        slots: &[Slot::new("pane.split_down", "ctrl-shift-e", SplitDown)],
+    },
+    ShortcutRow {
+        section: "Terminal panes",
+        title: "Find in terminal",
+        summary: "Ctrl + Shift + F",
+        slots: &[Slot::new("pane.find", "ctrl-shift-f", FindInTerminal)],
+    },
+    ShortcutRow {
         section: "Terminal panes",
         title: "Focus adjacent terminal",
         summary: "Alt + ← / → / ↑ / ↓",
@@ -176,7 +215,8 @@ impl ShortcutMap {
         anyhow::ensure!(
             !matches!(
                 chord,
-                "ctrl-t"
+                "ctrl-enter"
+                    | "ctrl-t"
                     | "ctrl-s"
                     | "ctrl-tab"
                     | "ctrl-shift-tab"
@@ -196,7 +236,7 @@ impl ShortcutMap {
         // Navigation also runs outside terminal panes. Keep Windows text commands available there.
         if matches!(
             slot.action,
-            Tab(_) | Group(_) | CycleTab { .. } | CycleGroup { .. }
+            CommandPalette | Tab(_) | Group(_) | CycleTab { .. } | CycleGroup { .. }
         ) {
             anyhow::ensure!(
                 !matches!(
@@ -323,6 +363,11 @@ mod tests {
             ("alt-right", FocusPane(Side::Right)),
             ("alt-up", FocusPane(Side::Top)),
             ("alt-down", FocusPane(Side::Bottom)),
+            ("ctrl-shift-p", CommandPalette),
+            ("ctrl-shift-z", ZoomPane),
+            ("ctrl-shift-d", SplitRight),
+            ("ctrl-shift-e", SplitDown),
+            ("ctrl-shift-f", FindInTerminal),
             ("alt-b", ToggleMember),
             ("ctrl-alt-b", ToggleBroadcast),
             ("ctrl-shift-c", Copy),
@@ -335,6 +380,7 @@ mod tests {
             "shift-1",
             "ctrl-c",
             "ctrl-v",
+            "ctrl-k",
             "ctrl-alt-shift-b",
             "cmd-alt-right",
             "alt-shift-down",

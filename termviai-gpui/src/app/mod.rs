@@ -319,6 +319,8 @@ pub struct AppView {
     tab_rail: tabs::TabRail,
     tab_search: Entity<InputState>,
     shortcut_keys_down: HashSet<String>,
+    toast: Option<(u64, String)>,
+    toast_epoch: u64,
     tab_picker: bool,
     tab_picker_index: usize,
     monitor: monitor::Monitor,
@@ -488,6 +490,8 @@ impl AppView {
             tab_rail: tabs::TabRail::default(),
             tab_search,
             shortcut_keys_down: HashSet::new(),
+            toast: None,
+            toast_epoch: 0,
             tab_picker: false,
             tab_picker_index: 0,
             monitor: monitor::Monitor::load(),
@@ -561,6 +565,24 @@ impl AppView {
     }
     fn col(&self) -> &'static termviai_gpui::theme::Colors {
         self.theme.colors()
+    }
+    fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_epoch += 1;
+        let epoch = self.toast_epoch;
+        self.toast = Some((epoch, msg.into()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if s.toast_epoch == epoch {
+                    s.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     fn fail(&mut self, e: impl std::fmt::Display) {
         self.error = e.to_string();

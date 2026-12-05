@@ -599,6 +599,7 @@ impl AppView {
             return false;
         }
         match action {
+            CommandPalette | ZoomPane | SplitRight | SplitDown | FindInTerminal => return false,
             Tab(index) => {
                 if let Some(entry) = self.tab_entries().get(index)
                     && entry.page != self.page

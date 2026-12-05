@@ -230,6 +230,7 @@ impl AppView {
             tabs = tabs.child(
                 div()
                     .id(("tab", id))
+                    .on_mouse_down(MouseButton::Left, preserve_input_focus)
                     .group("tab")
                     .relative()
                     .h(px(28.))
@@ -323,17 +324,23 @@ impl AppView {
                     .child(self.close(("tab-close", id)).on_click(cx.listener(
                         move |s, _, w, cx| {
                             cx.stop_propagation();
-                            if s.settings.confirm_close() {
-                                s.confirm = Some(Confirm::Tab(id));
-                                cx.notify();
-                            } else {
-                                s.close_tab(id, w, cx);
-                            }
+                            s.request_close_tab(id, w, cx);
                         },
                     )))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         s.activate_tab(Page::Terminal(id), w, cx);
+                        if e.click_count() == 2 {
+                            s.open_form(FormKind::Rename(id), w, cx);
+                        }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            w.prevent_default();
+                            s.request_close_tab(id, w, cx);
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -1712,6 +1719,38 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                if k.key == "enter" && s.confirm.is_none() && s.menu.is_none() && !s.tab_picker {
+                    if k.modifiers == Modifiers::control()
+                        && s.drawer.as_ref().is_some_and(|f| {
+                            f.shortcut_editor.is_none() && f.chain_editor.is_none()
+                        })
+                    {
+                        if !e.is_held {
+                            s.save_form(w, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !k.modifiers.modified()
+                        && s.drawer.is_none()
+                        && let Page::Terminal(tab) = s.page
+                        && let Some(id) = s.focused
+                        && s.tabs
+                            .iter()
+                            .any(|t| t.id == tab && t.layout.panes().contains(&id))
+                        && let Some(p) = s.panes.get(&id)
+                        && (p.view.focus_handle(cx).is_focused(w) || s.focus.is_focused(w))
+                        && matches!(p.session.auth.phase(), Phase::Failed | Phase::Closed)
+                    {
+                        if !e.is_held {
+                            s.reconnect_pane(id, w, cx);
+                            s.panes[&id].view.focus_handle(cx).focus(w);
+                            s.show_toast("Reconnecting…", cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if k.modifiers.modified() || !s.shortcut_keys_down.is_empty() {
                     let mapped = KeybindingKeystroke::new_with_mapper(
                         k.clone(),
@@ -1919,6 +1958,23 @@ impl Render for AppView {
                         .bg(self.c(self.col().card))
                         .text_size(px(12.))
                         .child(hint),
+                )
+            })
+            .when_some(self.toast.as_ref(), |d, (_, msg)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(38.))
+                        .bg(self.c(self.col().elevated))
+                        .border_1()
+                        .border_color(self.c(self.col().border_strong))
+                        .rounded(px(8.))
+                        .shadow_md()
+                        .px_3()
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .child(msg.clone()),
                 )
             })
             .child(self.tab_picker_view(w, cx))

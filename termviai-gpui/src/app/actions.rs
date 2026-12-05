@@ -387,85 +387,7 @@ impl AppView {
             .map(|t| t.layout.panes())
             .unwrap_or_default();
         for id in ids {
-            let session = &self.panes[&id].session;
-            if session.status() != PaneStatus::Offline {
-                continue;
-            }
-            if !session.state.lock().unwrap().ended {
-                let view = session.auth.view();
-                if view.phase == Phase::Failed && view.retry_hop {
-                    let result = session
-                        .auth
-                        .respond(view.revision, authentication::Command::RetryHop);
-                    self.notify_error(result, cx);
-                }
-                continue;
-            }
-            let host = self.panes[&id].host.clone();
-            let session = Session::new(
-                id,
-                host.clone(),
-                &self.store,
-                self.theme,
-                self.settings.keepalive(),
-            );
-            let s = session.clone();
-            let view = cx.new(|cx| {
-                TerminalView::new(
-                    s,
-                    self.settings.font_size(),
-                    self.theme,
-                    self.ime_epoch.clone(),
-                    w,
-                    cx,
-                )
-            });
-            cx.subscribe(&view, |s, _, e: &TerminalEvent, cx| match e {
-                TerminalEvent::Input(id, input) => s.route_input(*id, input.clone(), cx),
-                TerminalEvent::Focused(id) => {
-                    s.focused = Some(*id);
-                    cx.notify();
-                }
-            })
-            .detach();
-            let notices = cx.new(|cx| {
-                crate::notice_view::NoticeView::new(
-                    session.clone(),
-                    view.downgrade(),
-                    host.as_ref()
-                        .map(|h| h.label.clone())
-                        .unwrap_or_else(|| "Local terminal".into()),
-                    self.theme,
-                    cx,
-                )
-            });
-            cx.subscribe(
-                &notices,
-                |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
-                    if let Some(p) = s.panes.get_mut(&e.0) {
-                        for pending in p.pending.values_mut() {
-                            pending.attempted = false;
-                        }
-                    }
-                },
-            )
-            .detach();
-            self.panes.insert(
-                id,
-                Pane {
-                    host,
-                    session,
-                    view,
-                    notices,
-                    form: None,
-                    pending: BTreeMap::new(),
-                    show_auth_logs: false,
-                    error: String::new(),
-                    recorded: false,
-                    auth_revision: 0,
-                    auth_scroll: ScrollHandle::new(),
-                },
-            );
+            self.reconnect_pane(id, w, cx);
         }
         self.menu = None;
         if let Some(id) = self.focused {
@@ -474,6 +396,95 @@ impl AppView {
             }
         }
         cx.notify();
+    }
+    pub(super) fn reconnect_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let session = &self.panes[&id].session;
+        if session.status() != PaneStatus::Offline {
+            return;
+        }
+        if !session.state.lock().unwrap().ended {
+            let view = session.auth.view();
+            if view.phase == Phase::Failed && view.retry_hop {
+                let result = session
+                    .auth
+                    .respond(view.revision, authentication::Command::RetryHop);
+                self.notify_error(result, cx);
+            }
+            return;
+        }
+        let host = self.panes[&id].host.clone();
+        let session = Session::new(
+            id,
+            host.clone(),
+            &self.store,
+            self.theme,
+            self.settings.keepalive(),
+        );
+        let s = session.clone();
+        let view = cx.new(|cx| {
+            TerminalView::new(
+                s,
+                self.settings.font_size(),
+                self.theme,
+                self.ime_epoch.clone(),
+                w,
+                cx,
+            )
+        });
+        cx.subscribe(&view, |s, _, e: &TerminalEvent, cx| match e {
+            TerminalEvent::Input(id, input) => s.route_input(*id, input.clone(), cx),
+            TerminalEvent::Focused(id) => {
+                s.focused = Some(*id);
+                cx.notify();
+            }
+        })
+        .detach();
+        let notices = cx.new(|cx| {
+            crate::notice_view::NoticeView::new(
+                session.clone(),
+                view.downgrade(),
+                host.as_ref()
+                    .map(|h| h.label.clone())
+                    .unwrap_or_else(|| "Local terminal".into()),
+                self.theme,
+                cx,
+            )
+        });
+        cx.subscribe(
+            &notices,
+            |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
+                if let Some(p) = s.panes.get_mut(&e.0) {
+                    for pending in p.pending.values_mut() {
+                        pending.attempted = false;
+                    }
+                }
+            },
+        )
+        .detach();
+        self.panes.insert(
+            id,
+            Pane {
+                host,
+                session,
+                view,
+                notices,
+                form: None,
+                pending: BTreeMap::new(),
+                show_auth_logs: false,
+                error: String::new(),
+                recorded: false,
+                auth_revision: 0,
+                auth_scroll: ScrollHandle::new(),
+            },
+        );
+    }
+    pub(super) fn request_close_tab(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.confirm_close() {
+            self.confirm = Some(Confirm::Tab(id));
+            cx.notify();
+        } else {
+            self.close_tab(id, w, cx);
+        }
     }
     pub(super) fn close_tab(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.iter().position(|t| t.id == id) {

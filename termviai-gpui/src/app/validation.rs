@@ -195,6 +195,44 @@ mod tests {
     }
 
     #[test]
+    fn toast_preserves_terminal_focus_and_host_form_focuses_label() {
+        use gpui::Focusable;
+        native_test(
+            "toast_preserves_terminal_focus_and_host_form_focuses_label",
+            |cx| {
+                cx.open_window(
+                    WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |w, cx| {
+                        let view = cx.new(|cx| AppView::new(w, cx));
+                        view.update(cx, |s, cx| {
+                            s.connect(None, w, cx);
+                            let terminal = s.panes[&s.focused.unwrap()].view.focus_handle(cx);
+                            assert!(terminal.is_focused(w));
+                            s.show_toast("First", cx);
+                            s.show_toast("Second", cx);
+                            assert!(terminal.is_focused(w));
+                            assert_eq!(s.toast.as_ref().unwrap().1, "Second");
+                            s.open_form(FormKind::Host(None), w, cx);
+                            assert!(
+                                s.drawer.as_ref().unwrap().fields["label"]
+                                    .focus_handle(cx)
+                                    .is_focused(w)
+                            );
+                        });
+                        cx.new(|cx| gpui_component::Root::new(view, w, cx))
+                    },
+                )
+                .unwrap();
+                cx.quit();
+            },
+        );
+    }
+
+    #[test]
     fn settings_scroll_range_tracks_visible_controls() {
         native_test("settings_scroll_range_tracks_visible_controls", |cx| {
             for (width, height, overflows) in [

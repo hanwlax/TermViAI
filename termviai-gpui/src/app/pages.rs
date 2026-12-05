@@ -28,6 +28,7 @@ impl AppView {
         let grid =
             Self::card_grid(columns).children(hosts.into_iter().enumerate().map(|(i, h)| {
                 let connect = h.clone();
+                let context_host = h.clone();
                 let menu = h.clone();
                 let selected = self.host_selection.contains(h);
                 let connected = online.contains(&h.chain_key());
@@ -42,6 +43,14 @@ impl AppView {
                 };
                 self.asset_card(("host", i), IconName::SquareTerminal)
                     .group("host-card")
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            s.menu = Some((MenuKind::Host(context_host.clone()), e.position));
+                            cx.notify();
+                        }),
+                    )
                     .when(selected, |d| {
                         d.bg(self.c(self.col().soft))
                             .border_color(self.c(self.col().accent))
