@@ -275,6 +275,31 @@ impl AppView {
             }))
     }
     pub(super) fn monitor_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let main = self.monitor_main(w, cx);
+        div()
+            .id("monitor-surface")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .on_drag_move::<super::monitor_panel::PanelResize>(cx.listener(
+                |s, e: &DragMoveEvent<super::monitor_panel::PanelResize>, _, cx| {
+                    if e.bounds.size.height > px(0.) {
+                        s.monitor_terminal_ratio = ((e.bounds.bottom() - e.event.position.y)
+                            / e.bounds.size.height)
+                            .clamp(0.24, 0.75);
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(main)
+            .when_some(self.monitor_active_terminal, |d, id| {
+                d.child(self.monitor_panel(id, cx))
+            })
+            .into_any_element()
+    }
+    fn monitor_main(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let selected = self
             .monitor_detail
             .filter(|(id, _, _)| *id < self.monitor.entries.len());
@@ -370,6 +395,7 @@ impl AppView {
                                     address
                                 })),
                         )
+                        .child(self.quick_terminal_button(id, cx))
                         .when(e.error.is_empty(), |d| d.child(self.monitor_action(id, cx)))
                         .when(!e.error.is_empty(), |d| {
                             d.child(
@@ -575,15 +601,19 @@ impl AppView {
                         cx.listener(|s, _, w, cx| s.open_form(FormKind::Monitor, w, cx)),
                     )),
             );
-            body = body.child(
-                Self::card_grid(Self::card_columns(width, 280.).min(3)).children(
-                    self.monitor
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .map(|(id, _)| self.monitor_host_card(id, cx)),
-                ),
-            );
+            body = body.child(self.monitor_toolbar(cx));
+            let ids = self.monitor_filtered_ids(cx);
+            if !entries.is_empty() && ids.is_empty() {
+                body = body.child(self.muted("No matching hosts"));
+            } else if !ids.is_empty() {
+                body = match self.settings.monitor_view_mode {
+                    MonitorViewMode::Grid => body.child(
+                        Self::card_grid(Self::card_columns(width, 280.).min(3))
+                            .children(ids.into_iter().map(|id| self.monitor_host_card(id, cx))),
+                    ),
+                    MonitorViewMode::Table => body.child(self.monitor_table(&ids, cx)),
+                };
+            }
             if self.monitor.entries.is_empty() && self.monitor.load_error.is_empty() {
                 body = body.child(
                     self.empty_state(
@@ -672,6 +702,7 @@ impl AppView {
                             )))
                         },
                     )
+                    .child(self.quick_terminal_button(id, cx))
                     .child(
                         self.icon(("monitor-menu", id), IconName::Ellipsis)
                             .on_click(cx.listener(move |s, ev: &ClickEvent, _, cx| {
@@ -1125,14 +1156,46 @@ impl AppView {
                                 })),
                         )
                         .when(self.expanded_process == Some((id, p.pid)), |d| {
-                            d.child(self.mono(format!(
-                                "Working directory: {}",
-                                if p.cwd.is_empty() {
-                                    "Unavailable"
-                                } else {
-                                    &p.cwd
-                                }
-                            )))
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(self.mono(format!(
+                                        "Working directory: {}",
+                                        if p.cwd.is_empty() {
+                                            "Unavailable"
+                                        } else {
+                                            &p.cwd
+                                        }
+                                    )))
+                                    .when(!p.cwd.is_empty(), |d| {
+                                        d.child(self.process_copy(
+                                            id,
+                                            p.pid,
+                                            "cwd",
+                                            p.cwd.clone(),
+                                            cx,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(self.muted("COMMAND"))
+                                    .when(!p.command.is_empty(), |d| {
+                                        d.child(self.process_copy(
+                                            id,
+                                            p.pid,
+                                            "command",
+                                            p.command.clone(),
+                                            cx,
+                                        ))
+                                    }),
+                            )
                             .child(self.command_block(&p.command))
                         })
                         .child(self.mono(locations(snapshot, p.pid)))
@@ -1219,5 +1282,290 @@ impl AppView {
             self.monitor_detail = Some((id, None, None));
         }
         cx.notify();
+    }
+}
+
+fn sample_order(a: Option<f64>, b: Option<f64>, ascending: bool) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) if ascending => a.total_cmp(&b),
+        (Some(a), Some(b)) => b.total_cmp(&a),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+impl AppView {
+    fn monitor_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let group = self
+            .monitor_group
+            .as_ref()
+            .map(|id| self.store.group_path(id))
+            .unwrap_or_else(|| "All".into());
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(210.)).child(Input::new(&self.monitor_search)))
+            .child(
+                self.button("monitor-filter-group", format!("Group · {group}"))
+                    .child(Icon::new(IconName::ChevronDown).size(px(13.)))
+                    .on_click(cx.listener(|s, e: &ClickEvent, _, cx| {
+                        s.menu = Some((MenuKind::MonitorGroup, e.position()));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.button(
+                    "monitor-sort",
+                    format!("Sort · {}", self.settings.monitor_sort.label()),
+                )
+                .child(Icon::new(IconName::ChevronDown).size(px(13.)))
+                .on_click(cx.listener(|s, e: &ClickEvent, _, cx| {
+                    s.menu = Some((MenuKind::MonitorSort, e.position()));
+                    cx.notify();
+                })),
+            )
+            .child(div().flex_1())
+            .child(
+                self.segments().children(
+                    [
+                        (MonitorViewMode::Grid, "Grid"),
+                        (MonitorViewMode::Table, "Table"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label)| {
+                        self.segment(label, label, mode == self.settings.monitor_view_mode)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                let result = s.settings.set_monitor_mode(mode);
+                                s.notify_error(result, cx);
+                            }))
+                    }),
+                ),
+            )
+    }
+    fn monitor_filtered_ids(&self, cx: &App) -> Vec<usize> {
+        let query = self.monitor_search.read(cx).value().trim().to_lowercase();
+        let sort = self.settings.monitor_sort;
+        let mut rows: Vec<_> = self
+            .monitor
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                self.monitor_group
+                    .as_ref()
+                    .is_none_or(|g| self.store.host_group_id(&e.host) == g)
+                    && (e.host.label.to_lowercase().contains(&query)
+                        || e.host.address.to_lowercase().contains(&query))
+            })
+            .map(|(id, e)| {
+                let issue = if !e.error.is_empty() && !e.paused {
+                    0
+                } else if e.paused {
+                    1
+                } else {
+                    2
+                };
+                let value = e.snapshot.as_ref().filter(|_| e.live()).and_then(|s| {
+                    let m = metrics(&s.dies.iter().collect::<Vec<_>>());
+                    match sort {
+                        MonitorSort::CoreDesc => m.core,
+                        MonitorSort::HbmAsc | MonitorSort::HbmDesc => m
+                            .used
+                            .zip(m.total)
+                            .and_then(|(u, t)| (t > 0.).then_some(u / t)),
+                        _ => None,
+                    }
+                });
+                (id, issue, value)
+            })
+            .collect();
+        match sort {
+            MonitorSort::Default => {}
+            MonitorSort::IssuesFirst => rows.sort_by_key(|r| r.1),
+            _ => rows.sort_by(|a, b| sample_order(a.2, b.2, sort == MonitorSort::HbmAsc)),
+        }
+        rows.into_iter().map(|r| r.0).collect()
+    }
+    fn monitor_table(&self, ids: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let cell = |width: f32| {
+            div()
+                .w(px(width))
+                .flex_shrink_0()
+                .min_w_0()
+                .px_2()
+                .truncate()
+        };
+        let host_cell = || div().flex_1().min_w(px(190.)).px_2();
+        let metric = |width, val| {
+            cell(width)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().child(self.monitor_bar(val)))
+                .child(self.mono(percent(val)))
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .bg(self.c(self.col().side))
+            .text_size(px(11.))
+            .text_color(self.c(self.col().muted))
+            .child(host_cell().child("HOST"))
+            .children(
+                [
+                    (110., "GROUP"),
+                    (124., "SPEC"),
+                    (148., "HBM"),
+                    (136., "AICORE"),
+                    (78., "ACTIONS"),
+                ]
+                .into_iter()
+                .map(|(width, label)| cell(width).child(label)),
+            );
+        div()
+            .id("monitor-table-scroll")
+            .w_full()
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .min_w(px(790.))
+                    .w_full()
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .bg(self.c(self.col().card))
+                    .border_1()
+                    .border_color(self.c(self.col().line))
+                    .child(header)
+                    .children(ids.iter().copied().map(|id| {
+                        let e = &self.monitor.entries[id];
+                        let row = div()
+                            .id(("monitor-row", id))
+                            .h(px(40.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .border_t_1()
+                            .border_color(self.c(self.col().line))
+                            .hover(|d| d.bg(self.c(self.col().hover)))
+                            .child(
+                                host_cell()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(self.status_dot(self.monitor_color(e)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(div().truncate().child(e.host.label.clone()))
+                                            .child(self.mono(e.host.address.clone()).truncate()),
+                                    ),
+                            )
+                            .child(cell(110.).when_some(
+                                self.store.group(self.store.host_group_id(&e.host)),
+                                |d, g| d.child(self.badge(g.name.clone())),
+                            ));
+                        let row = if let Some(sample) = e
+                            .snapshot
+                            .as_ref()
+                            .filter(|_| !e.paused && e.error.is_empty())
+                        {
+                            let m = metrics(&sample.dies.iter().collect::<Vec<_>>());
+                            row.child(cell(124.).child(format!(
+                                "{} NPU · {} Die",
+                                sample.cards().len(),
+                                sample.dies.len()
+                            )))
+                            .child(metric(
+                                148.,
+                                m.used
+                                    .zip(m.total)
+                                    .and_then(|(u, t)| (t > 0.).then_some(100. * u / t)),
+                            ))
+                            .child(metric(136., m.core))
+                        } else {
+                            row.child(cell(408.).child(self.monitor_status(e)))
+                        };
+                        row.child(
+                            cell(78.)
+                                .flex()
+                                .justify_end()
+                                .child(self.quick_terminal_button(id, cx))
+                                .child(self.icon(("table-menu", id), IconName::Ellipsis).on_click(
+                                    cx.listener(move |s, e: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        s.menu = Some((MenuKind::Monitor(id), e.position()));
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.monitor_detail = Some((id, None, None));
+                            s.monitor_reason = None;
+                            s.monitor_technical = false;
+                            s.scrollers["monitor-detail"].set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }))
+                    })),
+            )
+            .into_any_element()
+    }
+    fn process_copy(
+        &self,
+        id: usize,
+        pid: u32,
+        kind: &'static str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let key = format!("monitor-copy-{id}-{pid}-{kind}");
+        let copied = self
+            .copied_hint
+            .as_ref()
+            .is_some_and(|(k, t)| k == &key && t.elapsed() < Duration::from_millis(1500));
+        self.icon(
+            SharedString::from(key.clone()),
+            if copied {
+                IconName::Check
+            } else {
+                IconName::Copy
+            },
+        )
+        .size(px(22.))
+        .when(copied, |d| d.text_color(self.c(self.col().green)))
+        .on_mouse_down(MouseButton::Left, preserve_input_focus)
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            s.copied_hint = Some((key.clone(), Instant::now()));
+            s.show_toast(
+                if kind == "cwd" {
+                    "Working directory copied"
+                } else {
+                    "Command copied"
+                },
+                cx,
+            );
+        }))
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::sample_order;
+    #[test]
+    fn unknown_samples_follow_valid_zero_in_both_directions() {
+        for (asc, expected) in [
+            (true, [Some(0.), Some(95.), None]),
+            (false, [Some(95.), Some(0.), None]),
+        ] {
+            let mut values = [None, Some(0.), Some(95.)];
+            values.sort_by(|a, b| sample_order(*a, *b, asc));
+            assert_eq!(values, expected);
+        }
     }
 }

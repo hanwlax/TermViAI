@@ -114,6 +114,8 @@ enum MenuAction {
     MonitorReason(usize),
     MonitorRemove(usize),
     MonitorInterval(u64),
+    MonitorGroup(Option<String>),
+    MonitorSort(MonitorSort),
     EditHost(Host),
     Duplicate(Host),
     DeleteHost(Host),
@@ -1113,6 +1115,13 @@ impl AppView {
                     ),
                 ]
             }
+            MenuKind::MonitorGroup => {
+                vec![("All", IconName::Folder, MenuAction::MonitorGroup(None))]
+            }
+            MenuKind::MonitorSort => MonitorSort::OPTIONS
+                .into_iter()
+                .map(|(sort, label)| (label, IconName::Settings2, MenuAction::MonitorSort(sort)))
+                .collect(),
             MenuKind::MonitorInterval => vec![
                 (
                     "2 seconds",
@@ -1230,6 +1239,22 @@ impl AppView {
             .into_iter()
             .map(|(label, icon, action)| (label.to_owned(), icon, action))
             .collect();
+        if matches!(kind, MenuKind::MonitorGroup) {
+            for group in self
+                .monitor
+                .entries
+                .iter()
+                .map(|e| self.store.host_group_id(&e.host))
+                .filter(|id| !id.is_empty())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                items.push((
+                    self.store.group_path(group),
+                    IconName::Folder,
+                    MenuAction::MonitorGroup(Some(group.to_owned())),
+                ));
+            }
+        }
         if let MenuKind::Tab(id) | MenuKind::Pane(id, _) = kind
             && let Some(tab) = self.tabs.iter().find(|t| t.id == *id)
         {
@@ -1417,6 +1442,8 @@ impl AppView {
                                             MenuAction::MonitorRemove(id) => {
                                                 s.confirm = Some(Confirm::RemoveMonitor(*id));
                                             }
+                                            MenuAction::MonitorGroup(g) => s.monitor_group = g.clone(),
+                                            MenuAction::MonitorSort(sort) => { let result = s.settings.set_monitor_sort(*sort); s.notify_error(result,cx); }
                                             MenuAction::MonitorInterval(seconds) => {
                                                 let previous = s.monitor.interval;
                                                 s.monitor.interval = *seconds;
@@ -1668,7 +1695,9 @@ impl Render for AppView {
             })
             .unwrap_or_default();
         for (&id, p) in &self.panes {
-            let visible = visible.contains(&id);
+            let visible = !self.settings_open()
+                && (visible.contains(&id)
+                    || (self.page == Page::Monitor && self.monitor_active_terminal == Some(id)));
             let broadcast = terminal_tab
                 .is_some_and(|t| visible && t.broadcast.enabled() && t.broadcast.is_member(id));
             p.view

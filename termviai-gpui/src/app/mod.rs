@@ -2,6 +2,7 @@ mod actions;
 mod chaining;
 mod chrome;
 mod forms;
+mod monitor_panel;
 mod monitor_view;
 mod pages;
 mod shortcut_settings;
@@ -29,7 +30,7 @@ use termviai_gpui::{
     layout::{Layout, QuadGrip, QuadSplit, Side},
     monitor,
     session::{self, PaneStatus, Session},
-    settings::Settings,
+    settings::{MonitorSort, MonitorViewMode, Settings},
     tab_policy, tab_strip,
     theme::{Colors, Theme},
     workspaces::*,
@@ -240,6 +241,8 @@ pub enum MenuKind {
     AddHost(String),
     Monitor(usize),
     MonitorInterval,
+    MonitorGroup,
+    MonitorSort,
 }
 #[derive(Clone)]
 pub enum Confirm {
@@ -324,6 +327,12 @@ pub struct AppView {
     tab_picker: bool,
     tab_picker_index: usize,
     monitor: monitor::Monitor,
+    monitor_terminals: Vec<usize>,
+    monitor_active_terminal: Option<usize>,
+    monitor_terminal_ratio: f32,
+    monitor_search: Entity<InputState>,
+    monitor_group: Option<String>,
+    copied_hint: Option<(String, Instant)>,
     monitor_detail: Option<(usize, Option<u32>, Option<u32>)>,
     monitor_reason: Option<usize>,
     monitor_technical: bool,
@@ -415,6 +424,17 @@ impl AppView {
             window,
             cx,
         );
+        let monitor_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter host or IP…"));
+        cx.subscribe(
+            &monitor_search,
+            |_, _, ev: &gpui_component::input::InputEvent, cx| {
+                if matches!(ev, gpui_component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let tab_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search name or host…"));
         cx.subscribe(
@@ -436,7 +456,7 @@ impl AppView {
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |s, cx| {
-                if s.quit_allowed || s.tabs.is_empty() || !s.settings.confirm_close() {
+                if s.quit_allowed || s.panes.is_empty() || !s.settings.confirm_close() {
                     return true;
                 }
                 s.confirm = Some(Confirm::Quit);
@@ -495,6 +515,12 @@ impl AppView {
             tab_picker: false,
             tab_picker_index: 0,
             monitor: monitor::Monitor::load(),
+            monitor_terminals: Vec::new(),
+            monitor_active_terminal: None,
+            monitor_terminal_ratio: 0.44,
+            monitor_search,
+            monitor_group: None,
+            copied_hint: None,
             monitor_detail: None,
             monitor_reason: None,
             monitor_technical: false,

@@ -150,6 +150,10 @@ impl AppView {
             .into_iter()
             .map(|host| self.spawn_pane(host, window, cx))
             .collect();
+        self.open_panes_tab(panes, cx);
+    }
+    pub(super) fn open_panes_tab(&mut self, panes: Vec<usize>, cx: &mut Context<Self>) {
+        self.ensure_tab_group();
         let layout = Layout::balanced(&panes, SplitAxis::Vertical);
         let name = tab_policy::default_name(
             &layout
@@ -233,6 +237,13 @@ impl AppView {
             return;
         }
         let Some(tab) = self.tabs.iter().find(|t| t.layout.panes().contains(&id)) else {
+            if self.monitor_terminals.contains(&id) {
+                let result = pane.session.send(&bytes);
+                if let Err(err) = result {
+                    self.panes.get_mut(&id).unwrap().error = err.to_string();
+                    cx.notify();
+                }
+            }
             return;
         };
         let report = termviai_broadcast::route_input(
@@ -512,6 +523,11 @@ impl AppView {
         cx.notify();
     }
     pub(super) fn close_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.monitor_terminals.contains(&id) {
+            self.remove_monitor_terminal(id, w, cx);
+            self.confirm = None;
+            return;
+        }
         if let Some(index) = self
             .tabs
             .iter()

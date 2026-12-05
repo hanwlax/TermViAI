@@ -6,6 +6,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorViewMode {
+    #[default]
+    Grid,
+    Table,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorSort {
+    #[default]
+    Default,
+    HbmDesc,
+    HbmAsc,
+    CoreDesc,
+    IssuesFirst,
+}
+impl MonitorSort {
+    pub const OPTIONS: [(Self, &'static str); 5] = [
+        (Self::Default, "Default"),
+        (Self::HbmDesc, "HBM High → Low"),
+        (Self::HbmAsc, "HBM Low → High"),
+        (Self::CoreDesc, "AICore High → Low"),
+        (Self::IssuesFirst, "Issues First"),
+    ];
+    pub fn label(self) -> &'static str {
+        Self::OPTIONS.iter().find(|(s, _)| *s == self).unwrap().1
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -15,6 +46,8 @@ pub struct Settings {
     pub confirm_close_tabs: Option<bool>,
     pub audible_bell: Option<bool>,
     pub npu_monitor_enabled: bool,
+    pub monitor_sort: MonitorSort,
+    pub monitor_view_mode: MonitorViewMode,
     pub keyboard_shortcuts: ShortcutMap,
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -28,6 +61,8 @@ impl Default for Settings {
             confirm_close_tabs: None,
             audible_bell: None,
             npu_monitor_enabled: true,
+            monitor_sort: Default::default(),
+            monitor_view_mode: Default::default(),
             keyboard_shortcuts: Default::default(),
             other: Default::default(),
         }
@@ -81,6 +116,22 @@ impl Settings {
         })
     }
 
+    pub fn set_monitor_sort(&mut self, sort: MonitorSort) -> anyhow::Result<()> {
+        Self::update_at(&Self::path(), |s| {
+            s.monitor_sort = sort;
+            Ok(())
+        })?;
+        self.monitor_sort = sort;
+        Ok(())
+    }
+    pub fn set_monitor_mode(&mut self, mode: MonitorViewMode) -> anyhow::Result<()> {
+        Self::update_at(&Self::path(), |s| {
+            s.monitor_view_mode = mode;
+            Ok(())
+        })?;
+        self.monitor_view_mode = mode;
+        Ok(())
+    }
     pub fn save_shortcuts(&mut self, draft: &ShortcutMap) -> anyhow::Result<()> {
         self.save_shortcuts_at(&Self::path(), draft)
     }
@@ -126,6 +177,18 @@ impl Settings {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_monitor_preferences_default_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str(r#"{"future":17}"#).unwrap();
+        assert_eq!(settings.monitor_view_mode, MonitorViewMode::Grid);
+        assert_eq!(settings.monitor_sort, MonitorSort::Default);
+        settings.monitor_view_mode = MonitorViewMode::Table;
+        settings.monitor_sort = MonitorSort::HbmAsc;
+        let value = serde_json::to_value(settings).unwrap();
+        assert_eq!(value["future"], 17);
+        assert_eq!(value["monitor_sort"], "hbm_asc");
+        assert_eq!(value["monitor_view_mode"], "table");
+    }
     #[test]
     fn saved_binding_survives_a_fresh_process_and_restoring_defaults() {
         use crate::terminal_keys::{ROWS, Shortcut};

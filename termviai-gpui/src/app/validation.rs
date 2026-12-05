@@ -233,6 +233,45 @@ mod tests {
     }
 
     #[test]
+    fn monitor_promotion_preserves_the_session_and_close_releases_the_pane() {
+        native_test(
+            "monitor_promotion_preserves_the_session_and_close_releases_the_pane",
+            |cx| {
+                cx.open_window(
+                    WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |w, cx| {
+                        let app = cx.new(|cx| AppView::new(w, cx));
+                        app.update(cx, |s, cx| {
+                            s.page = Page::Monitor;
+                            let first = s.spawn_pane(None, w, cx);
+                            let second = s.spawn_pane(None, w, cx);
+                            s.monitor_terminals = vec![first, second];
+                            s.monitor_active_terminal = Some(first);
+                            let session = s.panes[&first].session.clone();
+                            s.promote_monitor_terminal(first, w, cx);
+                            assert!(std::sync::Arc::ptr_eq(&session, &s.panes[&first].session));
+                            assert_eq!(s.monitor_active_terminal, Some(second));
+                            assert_eq!(s.tabs.last().unwrap().layout.panes(), vec![first]);
+                            s.remove_monitor_terminal(second, w, cx);
+                            assert!(
+                                s.monitor_active_terminal.is_none()
+                                    && s.monitor_terminals.is_empty()
+                            );
+                            assert!(!s.panes.contains_key(&second) && s.panes.contains_key(&first));
+                        });
+                        cx.new(|cx| gpui_component::Root::new(app, w, cx))
+                    },
+                )
+                .unwrap();
+                cx.quit();
+            },
+        );
+    }
+    #[test]
     fn settings_scroll_range_tracks_visible_controls() {
         native_test("settings_scroll_range_tracks_visible_controls", |cx| {
             for (width, height, overflows) in [

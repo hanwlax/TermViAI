@@ -132,7 +132,7 @@ impl AppView {
         }
         cx.notify();
     }
-    fn auth_view(&self, id: usize, tab: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn auth_view(&self, id: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.panes[&id];
         let view = p.session.auth.view();
         let title = match view.phase {
@@ -352,7 +352,7 @@ impl AppView {
             Phase::Failed | Phase::Closed => {
                 footer = footer.child(
                     self.primary_button(("retry-session", id), "Reconnect")
-                        .on_click(cx.listener(move |s, _, w, cx| s.reconnect(tab, w, cx))),
+                        .on_click(cx.listener(move |s, _, w, cx| s.reconnect_pane(id, w, cx))),
                 )
             }
             _ => {}
@@ -1033,7 +1033,7 @@ impl AppView {
                 cx.notify();
             }));
         let content = if !has_terminal && !matches!(state.phase, Phase::Connected) {
-            self.auth_view(id, tab, cx)
+            self.auth_view(id, cx)
         } else {
             p.view.clone().into_any_element()
         };

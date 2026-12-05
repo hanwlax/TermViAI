@@ -545,6 +545,11 @@ impl AppView {
                     }
                 }
             }
+            Page::Monitor if self.monitor_active_terminal.is_some() => {
+                let id = self.monitor_active_terminal.unwrap();
+                self.focused = Some(id);
+                self.panes[&id].view.focus_handle(cx).focus(w);
+            }
             Page::NewTab => self.new_tab_search.focus_handle(cx).focus(w),
             _ => self.focus.focus(w),
         }
@@ -587,6 +592,28 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         use termviai_gpui::terminal_keys::Shortcut::*;
+        if self.page == Page::Monitor
+            && matches!(action, Copy | Paste)
+            && self.drawer.is_none()
+            && self.confirm.is_none()
+            && self.menu.is_none()
+            && !self.tab_picker
+            && let Some(p) = self
+                .monitor_active_terminal
+                .and_then(|id| self.panes.get(&id))
+            && p.view.focus_handle(cx).is_focused(w)
+        {
+            if !held {
+                p.view.update(cx, |v, cx| {
+                    if action == Copy {
+                        v.copy(cx)
+                    } else {
+                        v.paste(cx)
+                    }
+                });
+            }
+            return true;
+        }
         if self.tab_picker
             || self.drawer.is_some()
             || self.confirm.is_some()
