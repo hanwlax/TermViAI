@@ -90,6 +90,10 @@ impl NoticeView {
             scroll: ScrollHandle::new(),
         }
     }
+    pub fn rename(&mut self, label: &str, cx: &mut Context<Self>) {
+        self.label = label.to_owned();
+        cx.notify();
+    }
     pub fn appearance(
         &mut self,
         theme: Theme,

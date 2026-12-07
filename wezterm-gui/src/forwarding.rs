@@ -178,11 +178,13 @@ enum Event {
     Done,
 }
 struct Entry {
+    next_host: Option<(Host, Result<ConfigMap, String>)>,
     view: View,
     worker: Option<Worker>,
     pending: Option<ConfigMap>,
     waiting_for_trust: Option<PendingHostKey>,
     control: Option<ControlJob>,
+    inspected_config: Option<ConfigMap>,
     probe: Option<mpsc::Receiver<bool>>,
     cancelled_for_network: bool,
     stable_since: Option<Instant>,
@@ -303,7 +305,18 @@ impl Manager {
                 .filter(|e| e.view.rule.desired)
                 .map(|e| e.view.rule.id.clone())
                 .collect();
-            let store = HostStore::load();
+            let store = HostStore::load_from(&self.data_path.with_file_name("hosts.json"));
+            if let Ok(store) = &store {
+                let rules = self.target_rules(store);
+                for e in self.entries.iter_mut().filter(|e| !e.view.rule.desired) {
+                    if let Ok(host) = Self::updated_target(&e.view.rule, &rules, store) {
+                        e.view.rule.host = host;
+                        e.pending = None;
+                        e.waiting_for_trust = None;
+                        e.view.inspection = None;
+                    }
+                }
+            }
             for id in wanted {
                 let result = match &store {
                     Ok(store) => self.start(&id, store),
@@ -329,11 +342,13 @@ impl Manager {
             .iter()
             .find(|r| r.id == rule.id)
             .is_some_and(|r| r.desired);
+        let store = HostStore::load_from(&self.data_path.with_file_name("hosts.json"))?;
+        rule.host = Self::updated_target(&rule, &self.target_rules(&store), &store)?;
         rule.validate(&rules)?;
         let current = self.entries.iter().find(|e| e.view.rule.id == rule.id);
         let connection_changed = current.is_some_and(|e| {
             let old = &e.view.rule;
-            old.host != rule.host
+            old.host.chain_key() != rule.host.chain_key()
                 || old.remote_port != rule.remote_port
                 || old.local_port != rule.local_port
                 || old.network != rule.network
@@ -354,7 +369,7 @@ impl Manager {
             rule.desired = false;
         }
         let new_config = if rule.desired && connection_changed {
-            Some(connection_config(&rule.host, &HostStore::load()?)?)
+            Some(connection_config(&rule.host, &store)?)
         } else {
             None
         };
@@ -368,6 +383,7 @@ impl Manager {
         let id = rule.id.clone();
         if let Some(e) = self.entries.iter_mut().find(|e| e.view.rule.id == id) {
             if connection_changed || cancel_retry {
+                e.next_host = None;
                 if let Some(w) = &e.worker {
                     w.cancel.store(true, Ordering::Relaxed);
                 }
@@ -392,6 +408,17 @@ impl Manager {
                 };
                 self.routes
                     .forget(route_host(e.pending.as_ref(), &rule.host));
+            }
+            if e.view.state == State::Running
+                && !connection_changed
+                && e.view.rule.host != rule.host
+                && store.current_host(&rule.host).is_some()
+            {
+                let cfg = connection_config(&rule.host, &store).map_err(|err| format!("{err:#}"));
+                if e.next_host.is_some() || cfg.as_ref().ok() != e.pending.as_ref() {
+                    e.next_host = Some((rule.host.clone(), cfg));
+                    rule.host = e.view.rule.host.clone();
+                }
             }
             e.view.rule = rule
         } else {
@@ -427,31 +454,181 @@ impl Manager {
             .desired = desired;
         Ok(())
     }
+    // A running worker still occupies its original address after a host edit.
+    // Inactive rules reserve only their current destination.
+    fn target_rules(&self, store: &HostStore) -> Vec<Rule> {
+        let mut rules = Vec::new();
+        for e in &self.entries {
+            let mut rule = e.view.rule.clone();
+            if let Some(current) = store.current_host(&rule.host) {
+                if (e.worker.is_some() || e.view.state == State::Running)
+                    && !same_server(&rule.host, current)
+                {
+                    rules.push(rule.clone());
+                }
+                rule.host = current.clone();
+            }
+            rules.push(rule);
+        }
+        rules
+    }
+
+    fn updated_target(rule: &Rule, rules: &[Rule], store: &HostStore) -> anyhow::Result<Host> {
+        let saved = store.current_host(&rule.host);
+        ensure!(
+            saved.is_some() || rule.host.chain_id.is_empty(),
+            "Saved host was removed. Edit the forwarding rule to choose a host."
+        );
+        let current = saved.unwrap_or(&rule.host);
+        ensure!(
+            !rules.iter().any(|other| {
+                other.id != rule.id
+                    && other.remote_port == rule.remote_port
+                    && same_server(current, &other.host)
+            }),
+            "Another rule uses this remote port on the updated host. Edit the forwarding rule."
+        );
+        let mut host = current.clone();
+        if saved.is_some() {
+            host.chain_id = current.chain_key();
+        }
+        Ok(host)
+    }
+
     pub fn start(&mut self, id: &str, store: &HostStore) -> anyhow::Result<()> {
+        if self.entries.iter().any(|e| {
+            e.view.rule.id == id
+                && e.view.rule.desired
+                && matches!(
+                    e.view.state,
+                    State::Running | State::Starting | State::CheckingNetwork | State::Queued
+                )
+        }) {
+            return Ok(());
+        }
         self.set_desired(id, true)?;
+        let rules = self.target_rules(store);
         let e = self
             .entries
             .iter_mut()
             .find(|e| e.view.rule.id == id)
             .context("Rule no longer exists")?;
-        e.control = None;
-        e.view.busy = false;
-        let cfg = connection_config(&e.view.rule.host, store)?;
+        let (host, cfg) = match Self::updated_target(&e.view.rule, &rules, store) {
+            Ok(host) => {
+                let cfg = connection_config(&host, store);
+                (host, cfg)
+            }
+            Err(err) => (e.view.rule.host.clone(), Err(err)),
+        };
+        Self::use_host(e, host, cfg.map_err(|err| format!("{err:#}")));
+        if e.view.state == State::Attention {
+            anyhow::bail!("{}", e.view.error);
+        }
+        self.routes
+            .forget(route_host(e.pending.as_ref(), &e.view.rule.host));
+        Ok(())
+    }
+
+    fn use_host(e: &mut Entry, host: Host, cfg: Result<ConfigMap, String>) {
         if let Some(w) = &e.worker {
             w.cancel.store(true, Ordering::Relaxed);
         }
-        self.routes
-            .forget(route_host(Some(&cfg), &e.view.rule.host));
+        e.next_host = None;
+        e.view.rule.host = host;
+        e.control = None;
+        e.inspected_config = None;
+        e.probe = None;
+        e.view.inspection = None;
+        e.view.service = None;
+        e.view.busy = false;
         e.cancelled_for_network = false;
         e.waiting_for_trust = None;
-        e.pending = Some(cfg);
-        e.view.state = State::CheckingNetwork;
         e.view.attempt = 0;
+        e.view.last_failure.clear();
+        e.view.last_attempt = None;
         e.view.retry_at = None;
-        e.view.error.clear();
         e.stable_since = None;
-        Ok(())
+        match cfg {
+            Ok(cfg) => {
+                e.pending = Some(cfg);
+                e.view.state = State::CheckingNetwork;
+                e.view.error.clear();
+            }
+            Err(message) => {
+                e.pending = None;
+                e.view.state = State::Attention;
+                e.view.last_failure.clone_from(&message);
+                e.view.error = message;
+            }
+        }
     }
+
+    pub fn hosts_changed(&mut self, before: &HostStore, store: &HostStore) {
+        self.load();
+        let old_rules = self.target_rules(before);
+        let rules = self.target_rules(store);
+        for e in &mut self.entries {
+            let snapshot = &e.view.rule.host;
+            let target = Self::updated_target(&e.view.rule, &rules, store);
+            let availability_changed =
+                target.is_ok() != Self::updated_target(&e.view.rule, &old_rules, before).is_ok();
+            if !store.connection_changed(before, snapshot) && !availability_changed {
+                if let Some(current) = store.current_host(snapshot) {
+                    if let Some((next, _)) = &mut e.next_host {
+                        next.label.clone_from(&current.label);
+                        next.group.clone_from(&current.group);
+                        next.group_id.clone_from(&current.group_id);
+                    } else {
+                        e.view.rule.host.chain_id = current.chain_key();
+                        e.view.rule.host.label.clone_from(&current.label);
+                        e.view.rule.host.group.clone_from(&current.group);
+                        e.view.rule.host.group_id.clone_from(&current.group_id);
+                    }
+                }
+                continue;
+            }
+            let mut old = snapshot.clone();
+            if before.current_host(snapshot).is_some() {
+                old.chain_id = old.chain_key();
+            }
+            let target = if before.current_host(snapshot).is_some()
+                && store.current_host(snapshot).is_none()
+            {
+                Err(anyhow::anyhow!(
+                    "Saved host was removed. Edit the forwarding rule to choose a host."
+                ))
+            } else {
+                target
+            };
+            if !e.view.rule.desired {
+                e.control = None;
+                e.inspected_config = None;
+                e.view.inspection = None;
+                e.view.busy = false;
+                e.probe = None;
+                e.view.service = None;
+                e.next_host = None;
+                e.view.rule.host = target.unwrap_or(old);
+                continue;
+            }
+            let (host, cfg) = match target {
+                Ok(host) => {
+                    let cfg = connection_config(&host, store);
+                    (host, cfg)
+                }
+                Err(err) => (old, Err(err)),
+            };
+            let cfg = cfg.map_err(|err| format!("{err:#}"));
+            if e.view.state == State::Running {
+                e.next_host = Some((host, cfg));
+            } else {
+                Self::use_host(e, host, cfg);
+                self.routes
+                    .forget(route_host(e.pending.as_ref(), &e.view.rule.host));
+            }
+        }
+    }
+
     pub fn retry_waiting(&mut self, id: &str, store: &HostStore) -> anyhow::Result<()> {
         if self.entries.iter().any(|e| {
             e.view.rule.id == id
@@ -469,6 +646,9 @@ impl Manager {
     }
     fn stop_runtime(&mut self, id: &str) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.view.rule.id == id) {
+            if let Some((host, _)) = e.next_host.take() {
+                e.view.rule.host = host;
+            }
             e.cancelled_for_network = false;
             e.waiting_for_trust = None;
             e.pending = None;
@@ -489,6 +669,17 @@ impl Manager {
         let now = Instant::now();
         self.routes.tick(now);
         self.drain(now);
+        for e in &mut self.entries {
+            if e.view.state != State::Running && e.worker.is_none() {
+                if let Some((host, cfg)) = e.next_host.take() {
+                    if e.view.rule.desired && e.view.rule.retry {
+                        Self::use_host(e, host, cfg);
+                    } else {
+                        e.view.rule.host = host;
+                    }
+                }
+            }
+        }
         let routes = &mut self.routes;
         schedule(
             &mut self.entries,
@@ -659,6 +850,7 @@ fn entry_at(rule: Rule, data_path: &std::path::Path) -> Entry {
         .join("forwarding-owners")
         .join(format!("{}.json", rule.id));
     Entry {
+        next_host: None,
         ownership_file,
         cancelled_for_network: false,
         stable_since: None,
@@ -678,11 +870,16 @@ fn entry_at(rule: Rule, data_path: &std::path::Path) -> Entry {
         pending: None,
         waiting_for_trust: None,
         control: None,
+        inspected_config: None,
         probe: None,
     }
 }
 pub fn connection_config(host: &Host, store: &HostStore) -> anyhow::Result<ConfigMap> {
-    let mut h = host.clone();
+    let mut h = match store.current_host(host) {
+        Some(current) => current.clone(),
+        None if host.chain_id.is_empty() => host.clone(),
+        None => anyhow::bail!("Saved host was removed. Edit the forwarding rule to choose a host."),
+    };
     h.resolve_identity(store)?;
     store.background_config(&h, |h| {
         // Config::new supplies defaults, but intentionally never loads config files.
@@ -802,8 +999,38 @@ fn needs_attention(error: &anyhow::Error) -> bool {
 }
 // The record is learned over the same SSH transport before it can listen.
 // No PID is inferred from a port, username or saved Host label.
+// Persist only routing fields. SSH configs may also contain credential references.
+#[derive(Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct ListenerHop {
+    hostname: String,
+    port: String,
+    user: String,
+    termviai_jump_host: String,
+}
+
+fn listener_route(cfg: &ConfigMap) -> anyhow::Result<Vec<ListenerHop>> {
+    let mut hops: Vec<ListenerHop> = cfg
+        .get("termviai_chain_configs")
+        .map(|raw| serde_json::from_str(raw))
+        .transpose()?
+        .unwrap_or_default();
+    hops.push(ListenerHop {
+        hostname: cfg.get("hostname").cloned().unwrap_or_default(),
+        port: cfg.get("port").cloned().unwrap_or_default(),
+        user: cfg.get("user").cloned().unwrap_or_default(),
+        termviai_jump_host: cfg
+            .get(wezterm_ssh::jump_host::CONFIG_KEY)
+            .cloned()
+            .unwrap_or_default(),
+    });
+    Ok(hops)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Ownership {
+    #[serde(default)]
+    route: Option<Vec<ListenerHop>>,
     host: String,
     ssh_port: u16,
     remote_port: u16,
@@ -811,14 +1038,19 @@ struct Ownership {
     owner: Owner,
 }
 impl Ownership {
-    fn matches(&self, rule: &Rule) -> bool {
-        self.host == rule.host.address
+    fn matches(&self, rule: &Rule, route: &[ListenerHop]) -> bool {
+        self.route.as_deref() == Some(route)
+            && self.host == rule.host.address
             && self.ssh_port == rule.host.port
             && self.remote_port == rule.remote_port
             && self.bind == rule.bind()
     }
 }
-fn read_ownership(file: &std::path::Path, rule: &Rule) -> anyhow::Result<Option<Owner>> {
+fn read_ownership(
+    file: &std::path::Path,
+    rule: &Rule,
+    route: &[ListenerHop],
+) -> anyhow::Result<Option<Owner>> {
     match std::fs::File::open(file) {
         Ok(f) => {
             let record: Ownership =
@@ -827,19 +1059,25 @@ fn read_ownership(file: &std::path::Path, rule: &Rule) -> anyhow::Result<Option<
                 record.owner.pid > 1 && record.owner.eligible && !record.owner.token.is_empty(),
                 "Invalid forwarding ownership identity"
             );
-            Ok(record.matches(rule).then_some(record.owner))
+            Ok(record.matches(rule, route).then_some(record.owner))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
-fn save_ownership(file: &std::path::Path, rule: &Rule, owner: Option<Owner>) -> anyhow::Result<()> {
+fn save_ownership(
+    file: &std::path::Path,
+    rule: &Rule,
+    route: Vec<ListenerHop>,
+    owner: Option<Owner>,
+) -> anyhow::Result<()> {
     if let Some(owner) = owner {
         ensure!(
             owner.pid > 1 && owner.eligible && !owner.token.is_empty(),
             "Invalid SSH ownership record"
         );
         let record = Ownership {
+            route: Some(route),
             host: rule.host.address.clone(),
             ssh_port: rule.host.port,
             remote_port: rule.remote_port,
@@ -863,6 +1101,7 @@ fn save_ownership(file: &std::path::Path, rule: &Rule, owner: Option<Owner>) -> 
 }
 fn ownership_setup(
     rule: Rule,
+    route: Vec<ListenerHop>,
     file: std::path::PathBuf,
     warning: Arc<Mutex<String>>,
 ) -> anyhow::Result<wezterm_ssh::RemoteForwardSetup> {
@@ -884,7 +1123,7 @@ fn ownership_setup(
                 }
             };
             let registered = owner.is_some();
-            save_ownership(&file, &rule, owner).map_err(|e| e.context(Attention))?;
+            save_ownership(&file, &rule, route, owner).map_err(|e| e.context(Attention))?;
             Ok(registered)
         }),
     })
@@ -976,8 +1215,9 @@ fn launch(e: &mut Entry, cfg: ConfigMap) {
     std::thread::spawn(move || {
         if !stop.load(Ordering::Relaxed) {
             let result = (|| -> anyhow::Result<()> {
-                if let Some(owner) =
-                    read_ownership(&ownership_file, &rule).map_err(|e| e.context(Attention))?
+                let route = listener_route(&cfg)?;
+                if let Some(owner) = read_ownership(&ownership_file, &rule, &route)
+                    .map_err(|e| e.context(Attention))?
                 {
                     tx.send(Event::Status(
                         State::Starting,
@@ -996,7 +1236,8 @@ fn launch(e: &mut Entry, cfg: ConfigMap) {
                 ensure!(!stop.load(Ordering::Relaxed), "Cancelled");
                 let session = connect(cfg.clone(), &stop, Some(&tx))?;
                 let warning = Arc::new(Mutex::new(String::new()));
-                let setup = ownership_setup(rule.clone(), ownership_file.clone(), warning.clone())?;
+                let setup =
+                    ownership_setup(rule.clone(), route, ownership_file.clone(), warning.clone())?;
                 let (ready, rx) = mpsc::channel();
                 let fallback_ready = ready.clone();
                 let request = wezterm_ssh::RemoteForward {
@@ -1087,6 +1328,185 @@ mod tests {
             ..Host::default()
         })
     }
+    #[test]
+    fn changed_host_retries_desired_forward_and_keeps_running_or_stopped_workers() {
+        let original = rule();
+        let before = HostStore {
+            hosts: vec![original.host.clone()],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.hosts[0].chain_id = original.host.chain_key();
+        after.hosts[0].address = "new.example".into();
+        let directory = tempfile::tempdir().unwrap();
+        for state in [State::Stopped, State::Attention, State::Running] {
+            let mut e = entry_at(original.clone(), &directory.path().join("rules.json"));
+            e.view.rule.desired = state != State::Stopped;
+            e.view.state = state;
+            let mut manager = Manager {
+                loaded: true,
+                entries: vec![e],
+                ..Default::default()
+            };
+            manager.hosts_changed(&before, &after);
+            let entry = &manager.entries[0];
+            match state {
+                State::Attention => {
+                    assert_eq!(entry.view.state, State::CheckingNetwork);
+                    assert_eq!(entry.pending.as_ref().unwrap()["hostname"], "new.example");
+                }
+                State::Running => {
+                    assert_eq!(entry.view.state, State::Running);
+                    assert_eq!(entry.view.rule.host.address, original.host.address);
+                    assert_eq!(entry.next_host.as_ref().unwrap().0.address, "new.example");
+                }
+                _ => {
+                    assert_eq!(entry.view.state, State::Stopped);
+                    assert!(entry.pending.is_none());
+                }
+            }
+        }
+    }
+    #[test]
+    fn edited_hosts_cannot_silently_overlap_another_remote_listener() {
+        let a = rule();
+        let mut b = rule();
+        b.host.address = "second.invalid".into();
+        let mut library = HostStore {
+            hosts: vec![a.host.clone(), b.host.clone()],
+            ..Default::default()
+        };
+        library.hosts[0].chain_id = a.host.chain_key();
+        library.hosts[0].address = b.host.address.clone();
+        let rules = [a.clone(), b];
+        assert!(Manager::updated_target(&a, &rules, &library).is_err());
+    }
+
+    #[test]
+    fn rename_running_service_preserves_worker_and_restores_latest_stopped_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("forwarding.json");
+        let mut m = Manager {
+            data_path: file.clone(),
+            ..Default::default()
+        };
+        let r = rule();
+        let old = HostStore {
+            hosts: vec![r.host.clone()],
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        new.hosts[0].chain_id = r.host.chain_key();
+        new.hosts[0].address = "updated.invalid".into();
+        old.save_to(&file.with_file_name("hosts.json")).unwrap();
+        let id = m.save(r).unwrap();
+        m.entries[0].view.rule.desired = true;
+        let events = simulated_worker(&mut m.entries[0]);
+        m.entries[0].view.state = State::Running;
+        new.save_to(&file.with_file_name("hosts.json")).unwrap();
+        m.hosts_changed(&old, &new);
+        let mut edit = m.entries[0].view.rule.clone();
+        edit.name = "Renamed service".into();
+        edit.host = new.hosts[0].clone();
+        m.save(edit).unwrap();
+        assert_eq!(m.entries[0].view.state, State::Running);
+        assert_eq!(m.entries[0].view.rule.host.address, old.hosts[0].address);
+        assert!(!m.entries[0]
+            .worker
+            .as_ref()
+            .unwrap()
+            .cancel
+            .load(Ordering::Relaxed));
+        m.stop(&id).unwrap();
+        events.send(Event::Done).unwrap();
+        m.tick();
+        assert!(m.entries[0].next_host.is_none());
+        assert_eq!(m.entries[0].view.state, State::Stopped);
+        drop(m);
+        new.hosts[0].address = "edited-while-closed.invalid".into();
+        new.save_to(&file.with_file_name("hosts.json")).unwrap();
+        let mut restored = Manager {
+            data_path: file,
+            ..Default::default()
+        };
+        let v = restored.views().remove(0);
+        assert_eq!(v.state, State::Stopped);
+        assert_eq!(v.rule.host, new.hosts[0]);
+        assert!(restored.entries[0].pending.is_none());
+    }
+
+    #[test]
+    fn forwarding_conflict_recovers_when_only_the_other_host_changes() {
+        let a = rule();
+        let mut b = rule();
+        b.host.chain_id = "other".into();
+        let old = HostStore {
+            hosts: vec![a.host.clone(), b.host.clone()],
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        new.hosts[1].address = "other.invalid".into();
+        let mut first = entry_at(a, &path());
+        first.view.rule.desired = true;
+        first.view.state = State::Attention;
+        let mut m = Manager {
+            loaded: true,
+            entries: vec![first, entry_at(b, &path())],
+            ..Default::default()
+        };
+        m.hosts_changed(&old, &new);
+        assert_eq!(m.entries[0].view.state, State::CheckingNetwork);
+        assert_eq!(
+            m.entries[0].pending.as_ref().unwrap()["hostname"],
+            old.hosts[0].address
+        );
+        assert_eq!(m.entries[1].view.state, State::Stopped);
+    }
+
+    #[test]
+    fn listener_confirmation_expires_after_a_jump_host_edit() {
+        let mut r = rule();
+        let mut hop = r.host.clone();
+        hop.address = "hop.invalid".into();
+        hop.chain_id = "hop".into();
+        r.host.chain.push(hop.chain_key());
+        let mut store = HostStore {
+            hosts: vec![r.host.clone(), hop],
+            ..Default::default()
+        };
+        let mut e = entry_at(r.clone(), &path());
+        e.inspected_config = Some(connection_config(&r.host, &store).unwrap());
+        let owner = Owner {
+            pid: 42,
+            token: "fixture".into(),
+            command: "fixture".into(),
+            eligible: true,
+        };
+        e.view.inspection = Some(Inspection {
+            released: false,
+            occupied: true,
+            controllable: true,
+            reason: String::new(),
+            owner: Some(owner.clone()),
+        });
+        let old_route = listener_route(e.inspected_config.as_ref().unwrap()).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("owner.json");
+        save_ownership(&file, &r, old_route, Some(owner.clone())).unwrap();
+        let mut m = Manager {
+            loaded: true,
+            entries: vec![e],
+            ..Default::default()
+        };
+        store.hosts[1].address = "another-hop.invalid".into();
+        let new_route = listener_route(&connection_config(&r.host, &store).unwrap()).unwrap();
+        assert!(read_ownership(&file, &r, &new_route).unwrap().is_none());
+        let error = m.inspect(&r.id, &store, Some(owner)).unwrap_err();
+        assert!(error.to_string().contains("Inspect the listener again"));
+        assert!(!m.entries[0].view.rule.desired);
+        assert!(m.entries[0].control.is_none());
+    }
+
     #[test]
     fn overlap_is_server_scoped_not_username_scoped() {
         let mut a = rule();
@@ -1519,18 +1939,18 @@ mod tests {
             command: "sshd: fixture@notty".into(),
             eligible: true,
         };
-        save_ownership(&file, &r, Some(owner.clone())).unwrap();
-        assert_eq!(read_ownership(&file, &r).unwrap(), Some(owner));
+        save_ownership(&file, &r, vec![], Some(owner.clone())).unwrap();
+        assert_eq!(read_ownership(&file, &r, &[]).unwrap(), Some(owner));
         r.remote_port += 1;
-        assert!(read_ownership(&file, &r).unwrap().is_none());
+        assert!(read_ownership(&file, &r, &[]).unwrap().is_none());
         r.remote_port -= 1;
         r.host.address = "other-host".into();
-        assert!(read_ownership(&file, &r).unwrap().is_none());
+        assert!(read_ownership(&file, &r, &[]).unwrap().is_none());
         let mut legacy = serde_json::to_value(rule()).unwrap();
         legacy.as_object_mut().unwrap().remove("desired");
         assert!(!serde_json::from_value::<Rule>(legacy).unwrap().desired);
         std::fs::write(&file, b"broken").unwrap();
-        assert!(read_ownership(&file, &r).is_err());
+        assert!(read_ownership(&file, &r, &[]).is_err());
     }
     #[test]
     fn registration_is_committed_before_listener_and_failure_blocks_listen() {
@@ -1538,20 +1958,20 @@ mod tests {
         let file = dir.path().join("record.json");
         let r = rule();
         let warning = Arc::new(Mutex::new(String::new()));
-        let setup = ownership_setup(r.clone(), file.clone(), warning.clone()).unwrap();
+        let setup = ownership_setup(r.clone(), vec![], file.clone(), warning.clone()).unwrap();
         (setup.commit)(Ok(
             r#"{"session":{"pid":42,"token":"boot:1","command":"sshd: test","eligible":true}}"#
                 .into(),
         ))
         .unwrap();
-        assert_eq!(read_ownership(&file, &r).unwrap().unwrap().pid, 42);
-        let setup = ownership_setup(r.clone(), file.clone(), warning.clone()).unwrap();
+        assert_eq!(read_ownership(&file, &r, &[]).unwrap().unwrap().pid, 42);
+        let setup = ownership_setup(r.clone(), vec![], file.clone(), warning.clone()).unwrap();
         (setup.commit)(Err(anyhow::anyhow!("Python unavailable"))).unwrap();
         assert!(!file.exists());
         assert!(warning.lock().unwrap().contains("unavailable"));
         let blocker = dir.path().join("not-a-directory");
         std::fs::write(&blocker, b"file").unwrap();
-        let setup = ownership_setup(r, blocker.join("record.json"), warning).unwrap();
+        let setup = ownership_setup(r, vec![], blocker.join("record.json"), warning).unwrap();
         assert!((setup.commit)(Ok(
             r#"{"session":{"pid":42,"token":"boot:1","command":"sshd: test","eligible":true}}"#
                 .into()
@@ -1566,6 +1986,7 @@ mod tests {
         r.desired = true;
         r.host.authentication = Some(crate::hosts::Authentication::Identity);
         r.host.identity_id = "missing-test-identity-0cbb62d7".into();
+        r.host.chain_id = new_credential_id();
         std::fs::write(&file, serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         let mut m = Manager {
             data_path: file,
@@ -1754,7 +2175,13 @@ mod tests {
         let _cleanup = Cancel(old_cancel.clone());
         let old = connect(cfg.clone(), &old_cancel, None).unwrap();
         let warning = Arc::new(Mutex::new(String::new()));
-        let setup = ownership_setup(r.clone(), owner_file.clone(), warning.clone()).unwrap();
+        let setup = ownership_setup(
+            r.clone(),
+            listener_route(&cfg).unwrap(),
+            owner_file.clone(),
+            warning.clone(),
+        )
+        .unwrap();
         let (ready, rx) = mpsc::channel();
         let stop = old_cancel.clone();
         let old_rule = r.clone();
@@ -1774,7 +2201,9 @@ mod tests {
             "{}",
             warning.lock().unwrap()
         );
-        let original = read_ownership(&owner_file, &r).unwrap().unwrap();
+        let original = read_ownership(&owner_file, &r, &listener_route(&cfg).unwrap())
+            .unwrap()
+            .unwrap();
         // An unrelated/reused identity must remain untouched even in automatic mode.
         let mut wrong = original.clone();
         wrong.token = "another-boot:1".into();
@@ -1822,7 +2251,9 @@ mod tests {
             assert!(Instant::now() < until, "automatic recovery timeout");
         }
         assert!(old_thread.join().unwrap().is_err());
-        let current = read_ownership(&owner_file, &r).unwrap().unwrap();
+        let current = read_ownership(&owner_file, &r, &listener_route(&cfg).unwrap())
+            .unwrap()
+            .unwrap();
         assert!(current.pid != original.pid || current.token != original.token);
         let live = inspect(
             cfg.clone(),
@@ -2062,6 +2493,7 @@ impl Manager {
         store: &HostStore,
         target: Option<Owner>,
     ) -> anyhow::Result<()> {
+        let rules = self.target_rules(store);
         let e = self
             .entries
             .iter_mut()
@@ -2072,7 +2504,14 @@ impl Manager {
             !e.view.state.active(),
             "Stop this tunnel before inspecting its listener"
         );
+        let mut rule = e.view.rule.clone();
+        rule.host = Self::updated_target(&rule, &rules, store)?;
+        let cfg = connection_config(&rule.host, store)?;
         if let Some(target) = &target {
+            ensure!(
+                e.inspected_config.as_ref() == Some(&cfg),
+                "SSH configuration changed. Inspect the listener again before confirming."
+            );
             let info = e
                 .view
                 .inspection
@@ -2092,9 +2531,10 @@ impl Manager {
             .iter_mut()
             .find(|e| e.view.rule.id == id)
             .unwrap();
-        let cfg = connection_config(&e.view.rule.host, store)?;
+        e.view.rule.host = rule.host.clone();
+        e.view.inspection = None;
+        e.inspected_config = Some(cfg.clone());
         let restart = target.is_some().then(|| cfg.clone());
-        let rule = e.view.rule.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let (tx, rx) = mpsc::channel();

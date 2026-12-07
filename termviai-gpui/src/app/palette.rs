@@ -9,7 +9,7 @@ pub(super) struct CommandPalette {
 
 #[derive(Clone)]
 enum Command {
-    Host(usize),
+    Host(Box<Host>),
     Tab(usize),
     Workspace(usize),
     Page(Page),
@@ -128,7 +128,7 @@ impl AppView {
                 action,
             });
         };
-        for (id, h) in self.store.hosts.iter().enumerate() {
+        for h in &self.store.hosts {
             let endpoint = h.endpoint();
             if self.matches_host(h, &query, "")
                 || fuzzy(&format!("{} {}", h.label, endpoint), &query)
@@ -147,7 +147,7 @@ impl AppView {
                     h.label.clone(),
                     endpoint,
                     badge.into(),
-                    Command::Host(id),
+                    Command::Host(Box::new(h.clone())),
                 );
             }
         }
@@ -241,8 +241,9 @@ impl AppView {
     ) {
         self.close_palette(w, cx);
         match command {
-            Command::Host(id) => {
-                if let Some(host) = self.store.hosts.get(id).cloned() {
+            Command::Host(snapshot) => {
+                self.reload_host_store(w, cx);
+                if let Some(host) = self.store.current_host(&snapshot).cloned() {
                     if split && matches!(self.page, Page::Terminal(_)) {
                         self.split_pane_with_host(Some(host), Side::Right, w, cx);
                     } else {

@@ -62,23 +62,7 @@ fn main() {
         gpui_component::init(cx);
         cx.bind_keys(termviai_gpui::terminal_keys::bindings());
         cx.bind_keys(termviai_gpui::tab_strip::bindings());
-        cx.text_system()
-            .add_fonts(vec![
-                Cow::Borrowed(include_bytes!(
-                    "../../assets/fonts/JetBrainsMono-Regular.ttf"
-                )),
-                Cow::Borrowed(include_bytes!("../../assets/fonts/JetBrainsMono-Bold.ttf")),
-                Cow::Borrowed(include_bytes!(
-                    "../../assets/fonts/JetBrainsMono-Italic.ttf"
-                )),
-                Cow::Borrowed(include_bytes!(
-                    "../../assets/fonts/JetBrainsMono-BoldItalic.ttf"
-                )),
-                Cow::Borrowed(include_bytes!(
-                    "../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"
-                )),
-            ])
-            .expect("Bundled terminal fonts");
+        terminal_view::fonts::register(cx.text_system());
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

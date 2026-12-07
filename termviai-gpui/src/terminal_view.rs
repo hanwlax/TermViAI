@@ -1,4 +1,5 @@
 mod find;
+pub(crate) mod fonts;
 use gpui::{prelude::*, *};
 use std::{
     ops::Range,
@@ -28,6 +29,7 @@ pub struct TerminalView {
     cell: Pixels,
     line: Pixels,
     pub font_size: f32,
+    font: Font,
     theme: Theme,
     revision: u64,
     follow: u64,
@@ -157,6 +159,7 @@ impl TerminalView {
             cell: px(8.),
             line: px(24.),
             font_size,
+            font: fonts::text_font(cx.text_system()),
             theme,
             revision: 0,
             follow: 0,
@@ -480,12 +483,7 @@ impl TerminalView {
                 });
             }
         });
-        // Use the bundled text face for both shaping and the terminal grid.
-        let mut font = font("JetBrains Mono");
-        font.fallbacks = Some(FontFallbacks::from_fonts(vec![
-            "Symbols Nerd Font Mono".into(),
-            "Microsoft YaHei UI".into(),
-        ]));
+        let font = self.font.clone();
         let sample = "00000000";
         let run = TextRun {
             len: sample.len(),
@@ -586,7 +584,7 @@ impl TerminalView {
                 let mut backgrounds: Vec<(usize, usize, wezterm_term::color::SrgbaTuple)> =
                     Vec::new();
                 let mut text = String::new();
-                let mut runs = Vec::new();
+                let mut runs: Vec<TextRun> = Vec::new();
                 let mut starts = Vec::new();
                 for cell in line.visible_cells() {
                     let col = cell.cell_index();
@@ -625,17 +623,17 @@ impl TerminalView {
                     } else {
                         backgrounds.push((col, end, bg));
                     }
-                    let mut f = font.clone();
+                    let s = cell.str();
+                    let mut f = fonts::for_cell(&font, s);
                     if attrs.intensity() == wezterm_term::Intensity::Bold {
                         f.weight = FontWeight::BOLD;
                     }
                     if attrs.italic() {
                         f.style = FontStyle::Italic;
                     }
-                    let s = cell.str();
                     starts.push((text.len(), col));
                     text.push_str(s);
-                    runs.push(TextRun {
+                    let run = TextRun {
                         len: s.len(),
                         font: f,
                         color: rgba_color(fg),
@@ -657,7 +655,17 @@ impl TerminalView {
                         } else {
                             None
                         },
-                    });
+                    };
+                    if let Some(previous) = runs.last_mut()
+                        && previous.font == run.font
+                        && previous.color == run.color
+                        && previous.underline == run.underline
+                        && previous.strikethrough == run.strikethrough
+                    {
+                        previous.len += run.len;
+                    } else {
+                        runs.push(run);
+                    }
                 }
                 for (start, end, bg) in backgrounds {
                     w.paint_quad(fill(
@@ -689,16 +697,19 @@ impl TerminalView {
                     // so the block does not hide text when moving within a line.
                     w.paint_quad(fill(bounds, rgba_color(palette.cursor_bg)));
                 }
-                let mut shaped =
-                    w.text_system()
-                        .shape_line(text.into(), px(self.font_size), &runs, None);
+                let Some(mut shaped) =
+                    fonts::shape_row(w.text_system(), text.into(), px(self.font_size), &runs)
+                else {
+                    continue;
+                };
+                let natural_layout = &shaped.unwrapped_layout;
                 let mut layout = LineLayout {
-                    font_size: shaped.font_size,
+                    font_size: natural_layout.font_size,
                     width: self.cell * cols as f32,
-                    ascent: shaped.ascent,
-                    descent: shaped.descent,
-                    runs: shaped.runs.clone(),
-                    len: shaped.len(),
+                    ascent: natural_layout.ascent,
+                    descent: natural_layout.descent,
+                    runs: natural_layout.runs.clone(),
+                    len: natural_layout.len,
                 };
                 let mut origins = vec![None; starts.len()];
                 for run in &mut layout.runs {
@@ -713,8 +724,18 @@ impl TerminalView {
                         }
                     }
                 }
-                *shaped = Arc::new(layout);
-                let _ = shaped.paint(point(bounds.left(), y), self.line, w, cx);
+                *shaped = Arc::new(WrappedLineLayout {
+                    unwrapped_layout: Arc::new(layout),
+                    ..Default::default()
+                });
+                let _ = shaped.paint(
+                    point(bounds.left(), y),
+                    self.line,
+                    TextAlign::Left,
+                    None,
+                    w,
+                    cx,
+                );
                 if !focused && let Some(bounds) = cursor_bounds {
                     w.paint_quad(outline(
                         bounds,

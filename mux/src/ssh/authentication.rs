@@ -157,6 +157,9 @@ impl Control {
         Ok(())
     }
     pub fn update(&self, phase: Phase, error: String) {
+        if phase == Phase::Failed && !error.is_empty() {
+            self.log(error.clone());
+        }
         let mut v = self.view.lock().unwrap();
         v.phase = phase;
         v.host_key_changed = false;
@@ -216,6 +219,7 @@ pub fn connect_with<S>(
         let candidate = if let Some(c) = queue.pop_front() {
             c
         } else {
+            control.log("Waiting for authentication input".into());
             control.update(Phase::Waiting, std::mem::take(&mut last_failure));
             loop {
                 match control.wait()? {
@@ -232,6 +236,11 @@ pub fn connect_with<S>(
             let mut v = control.view.lock().unwrap();
             v.label = candidate.label.clone();
         }
+        control.log(format!(
+            "Hop {} · Trying {}",
+            control.view().hop + 1,
+            candidate.label
+        ));
         control.update(Phase::Trying, String::new());
         if let Some(error) = candidate.error {
             control.log(format!("{}: {error}", candidate.label));
@@ -243,6 +252,7 @@ pub fn connect_with<S>(
             match control.event(&events)? {
                 SessionEvent::Banner(_) => {}
                 SessionEvent::HostVerify(verify) => {
+                    control.log("Waiting for host fingerprint verification".into());
                     {
                         let mut view = control.view.lock().unwrap();
                         view.phase = Phase::Verify;
@@ -252,6 +262,14 @@ pub fn connect_with<S>(
                         view.revision += 1;
                     }
                     let trust = matches!(control.wait()?, Command::Trust(true));
+                    control.log(
+                        if trust {
+                            "Host key trusted"
+                        } else {
+                            "Host key rejected"
+                        }
+                        .into(),
+                    );
                     smol::block_on(verify.answer(trust))?;
                     anyhow::ensure!(trust, "SSH host key was not trusted");
                     control.update(Phase::Trying, String::new());
@@ -307,6 +325,7 @@ pub fn connect_with<S>(
             control.log(format!("{}: {error}", candidate.label));
             last_failure = error.clone();
             if interactive {
+                control.log("Waiting for authentication input".into());
                 control.update(Phase::Waiting, error);
                 // Keep the error visible while awaiting another explicit attempt.
                 match control.wait()? {
@@ -418,7 +437,7 @@ mod flow_tests {
         })
         .unwrap();
         assert_eq!(attempted, vec!["password"]);
-        assert!(c.view().logs[0].contains("File missing"));
+        assert!(c.view().logs.iter().any(|s| s.contains("File missing")));
     }
     #[test]
     fn all_rejected_wait_for_explicit_retry_and_success_is_not_reported_early() {
@@ -450,7 +469,14 @@ mod flow_tests {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(c.view().logs.len(), 3);
+        assert_eq!(
+            c.view()
+                .logs
+                .iter()
+                .filter(|s| s.contains("Rejected"))
+                .count(),
+            3
+        );
         assert!(!c.view().authenticated);
         let revision = c.view().revision;
         assert!(c
@@ -560,7 +586,12 @@ mod loopback_tests {
             let mut output = String::new();
             std::io::Read::read_to_string(&mut exec.stdout, &mut output).unwrap();
             assert!(output.contains("fixture-ready"));
-            control.view().logs
+            control
+                .view()
+                .logs
+                .into_iter()
+                .filter(|line| line.contains(": "))
+                .collect::<Vec<_>>()
         };
         wezterm_ssh::credentials::save(identity_id, "identity-good", false).unwrap();
         wezterm_ssh::credentials::save(password_id, "manual-good", false).unwrap();

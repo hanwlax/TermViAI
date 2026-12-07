@@ -42,29 +42,126 @@ impl AppView {
 
     pub(super) fn change_store(
         &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
         change: impl FnOnce(&mut HostStore) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         ensure!(self.load_error.is_empty(), "{}", self.load_error);
         let mut store = HostStore::load()?;
         change(&mut store)?;
         store.save()?;
-        self.host_selection.retain(&store.hosts);
-        self.store = store;
+        self.apply_host_store(store, None, w, cx);
         Ok(())
     }
+    pub(super) fn reload_host_store(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let stamp = Self::host_file_stamp();
+        if self.host_file_stamp == stamp {
+            return;
+        }
+        match HostStore::load() {
+            Ok(store) => {
+                self.host_file_stamp = stamp;
+                if store != self.store {
+                    self.apply_host_store(store, None, w, cx);
+                }
+            }
+            Err(err) => {
+                self.fail(err);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn host_file_stamp() -> Option<(std::time::SystemTime, u64)> {
+        let file = std::fs::metadata(HostStore::path()).ok()?;
+        Some((file.modified().ok()?, file.len()))
+    }
+
+    fn apply_host_store(
+        &mut self,
+        store: HostStore,
+        source: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.host_selection.retain(&store.hosts);
+        let before = std::mem::replace(&mut self.store, store);
+        let mut retry = Vec::new();
+        for (&id, pane) in &mut self.panes {
+            let Some(host) = &mut pane.host else { continue };
+            if Some(id) == source {
+                continue;
+            }
+            if !self.store.connection_changed(&before, host) {
+                if !pane.config_changed {
+                    if let Some(current) = self.store.current_host(host) {
+                        if host.label != current.label {
+                            pane.notices
+                                .update(cx, |notices, cx| notices.rename(&current.label, cx));
+                        }
+                        *host = current.clone();
+                    }
+                }
+                continue;
+            }
+            pane.config_changed = true;
+            if pane.session.online() {
+                continue;
+            }
+            if pane.saved_host && self.store.current_host(host).is_none() {
+                pane.session.auth.cancel();
+            } else if pane.session.auth.phase() != Phase::Connected
+                || !pane.session.state.lock().unwrap().error.is_empty()
+            {
+                retry.push(id);
+            }
+        }
+        for id in retry {
+            self.restart_pane(id, w, cx);
+        }
+        self.monitor.hosts_changed(&before, &self.store);
+        forwarding::manager()
+            .lock()
+            .unwrap()
+            .hosts_changed(&before, &self.store);
+        self.refresh_tab_names();
+        cx.notify();
+    }
+
     pub(super) fn spawn_pane(
         &mut self,
         host: Option<Host>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
+        self.reload_host_store(window, cx);
         let id = self.id();
-        let session = Session::new(
+        self.install_pane(id, host, window, cx);
+        self.panes[&id].view.focus_handle(cx).focus(window);
+        self.focused = Some(id);
+        id
+    }
+
+    fn install_pane(
+        &mut self,
+        id: usize,
+        host: Option<Host>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = host
+            .as_ref()
+            .and_then(|h| self.store.current_host(h))
+            .cloned();
+        let saved_host = saved.is_some();
+        let host = saved.or(host);
+        let session = Session::new_with_shell(
             id,
             host.clone(),
             &self.store,
             self.theme,
             self.settings.keepalive(),
+            self.settings.local_shell,
         );
         let s = session.clone();
         let view = cx.new(|cx| {
@@ -85,7 +182,6 @@ impl AppView {
             }
         })
         .detach();
-        view.focus_handle(cx).focus(window);
         let notices = cx.new(|cx| {
             crate::notice_view::NoticeView::new(
                 session.clone(),
@@ -111,6 +207,8 @@ impl AppView {
         self.panes.insert(
             id,
             Pane {
+                saved_host,
+                config_changed: false,
                 host,
                 session,
                 view,
@@ -124,8 +222,6 @@ impl AppView {
                 auth_scroll: ScrollHandle::new(),
             },
         );
-        self.focused = Some(id);
-        id
     }
     pub(super) fn connect(
         &mut self,
@@ -267,7 +363,7 @@ impl AppView {
         }
         cx.notify();
     }
-    pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let mut record = vec![];
         let mut saves = vec![];
         let mut changed = false;
@@ -300,7 +396,7 @@ impl AppView {
             session::ring_bell();
         }
         for (id, hop) in saves {
-            if let Err(e) = self.save_auth(id, hop) {
+            if let Err(e) = self.save_auth(id, hop, w, cx) {
                 if let Some(p) = self.panes.get_mut(&id) {
                     p.error = format!("Connected; authentication not saved: {e:#}");
                 }
@@ -317,6 +413,7 @@ impl AppView {
         }
         if self.last_tick.elapsed() >= Duration::from_millis(500) {
             self.last_tick = Instant::now();
+            self.reload_host_store(w, cx);
             if self.settings.npu_monitor_enabled {
                 let keepalive = self.settings.keepalive();
                 self.monitor.tick(&self.store, |h| {
@@ -333,7 +430,13 @@ impl AppView {
             cx.notify();
         }
     }
-    fn save_auth(&mut self, id: usize, hop: usize) -> anyhow::Result<()> {
+    fn save_auth(
+        &mut self,
+        id: usize,
+        hop: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let Some(pane) = self.panes.get_mut(&id) else {
             return Ok(());
         };
@@ -365,7 +468,9 @@ impl AppView {
             created = Some(reference);
         }
         let mut host = pending.original.clone();
-        host.chain_id = host.chain_key();
+        if pending.saved {
+            host.chain_id = host.chain_key();
+        }
         host.apply_authentication(&selected, pending.mode);
         if let Some(i) = index {
             store.hosts[i] = host.clone();
@@ -387,7 +492,7 @@ impl AppView {
             pane.error.clear();
         }
 
-        self.store = store;
+        self.apply_host_store(store, Some(id), w, cx);
         Ok(())
     }
     pub(super) fn reconnect(&mut self, tab_id: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -409,6 +514,7 @@ impl AppView {
         cx.notify();
     }
     pub(super) fn reconnect_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.reload_host_store(w, cx);
         let session = &self.panes[&id].session;
         if session.status() != PaneStatus::Offline {
             return;
@@ -423,71 +529,32 @@ impl AppView {
             }
             return;
         }
-        let host = self.panes[&id].host.clone();
-        let session = Session::new(
-            id,
-            host.clone(),
-            &self.store,
-            self.theme,
-            self.settings.keepalive(),
-        );
-        let s = session.clone();
-        let view = cx.new(|cx| {
-            TerminalView::new(
-                s,
-                self.settings.font_size(),
-                self.theme,
-                self.ime_epoch.clone(),
-                w,
-                cx,
-            )
-        });
-        cx.subscribe(&view, |s, _, e: &TerminalEvent, cx| match e {
-            TerminalEvent::Input(id, input) => s.route_input(*id, input.clone(), cx),
-            TerminalEvent::Focused(id) => {
-                s.focused = Some(*id);
-                cx.notify();
-            }
-        })
-        .detach();
-        let notices = cx.new(|cx| {
-            crate::notice_view::NoticeView::new(
-                session.clone(),
-                view.downgrade(),
-                host.as_ref()
-                    .map(|h| h.label.clone())
-                    .unwrap_or_else(|| "Local terminal".into()),
-                self.theme,
-                cx,
-            )
-        });
-        cx.subscribe(
-            &notices,
-            |s, _, e: &crate::notice_view::RetryCredentialSave, _| {
-                if let Some(p) = s.panes.get_mut(&e.0) {
-                    for pending in p.pending.values_mut() {
-                        pending.attempted = false;
-                    }
-                }
-            },
-        )
-        .detach();
-        self.panes.insert(
-            id,
-            Pane {
-                host,
-                session,
-                view,
-                notices,
-                form: None,
-                pending: BTreeMap::new(),
-                show_auth_logs: false,
-                error: String::new(),
-                recorded: false,
-                auth_revision: 0,
-                auth_scroll: ScrollHandle::new(),
-            },
-        );
+        self.restart_pane(id, w, cx);
+    }
+
+    fn restart_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let pane = &self.panes[&id];
+        if pane.saved_host
+            && pane
+                .host
+                .as_ref()
+                .and_then(|h| self.store.current_host(h))
+                .is_none()
+        {
+            self.fail(anyhow::anyhow!(
+                "This saved host was removed. Choose a host from Hosts."
+            ));
+            cx.notify();
+            return;
+        }
+        let focused = pane.view.focus_handle(cx).is_focused(w);
+        let host = pane.host.clone();
+        pane.session.auth.cancel();
+        self.install_pane(id, host, w, cx);
+        if focused {
+            self.panes[&id].view.focus_handle(cx).focus(w);
+        }
+        cx.notify();
     }
     pub(super) fn request_close_tab(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.settings.confirm_close() {
@@ -756,14 +823,14 @@ impl AppView {
         };
         let result = (|| -> anyhow::Result<()> {
             match action {
-                Confirm::Host(h) => self.change_store(|s| s.remove_host(&h))?,
-                Confirm::Group(g) => self.change_store(|s| s.remove_group(&g))?,
+                Confirm::Host(h) => self.change_store(w, cx, |s| s.remove_host(&h))?,
+                Confirm::Group(g) => self.change_store(w, cx, |s| s.remove_group(&g))?,
                 Confirm::Key(k) => {
-                    self.change_store(|s| s.remove_key(&k))?;
+                    self.change_store(w, cx, |s| s.remove_key(&k))?;
                     self.drawer = None;
                 }
                 Confirm::Identity(i) => {
-                    self.change_store(|s| {
+                    self.change_store(w, cx, |s| {
                         let n = s
                             .identities
                             .iter()

@@ -204,6 +204,9 @@ fn save_success_at(
         selected.session_credential.clear();
         created = Some(id);
     }
+    if p.saved {
+        host.chain_id = host.chain_key();
+    }
     host.apply_authentication(&selected, pending.mode);
     if let Some(index) = index {
         fresh.hosts[index] = host.clone();
@@ -1295,6 +1298,7 @@ mod persistence_tests {
                 id: "new-id".into(),
                 label: "Shared".into(),
                 username: "deploy".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };

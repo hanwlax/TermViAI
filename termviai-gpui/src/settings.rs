@@ -8,6 +8,25 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum LocalShell {
+    PowerShell5,
+    PowerShell7,
+    #[default]
+    Cmd,
+}
+
+impl LocalShell {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PowerShell5 => "PowerShell 5.1",
+            Self::PowerShell7 => "PowerShell 7",
+            Self::Cmd => "CMD",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MonitorViewMode {
     #[default]
     Grid,
@@ -40,6 +59,7 @@ impl MonitorSort {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub local_shell: LocalShell,
     pub terminal_font_size: Option<f64>,
     pub ssh_keepalive_interval_seconds: Option<u64>,
     pub theme: Theme,
@@ -55,6 +75,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            local_shell: LocalShell::default(),
             terminal_font_size: None,
             ssh_keepalive_interval_seconds: None,
             theme: Theme::Ink,
@@ -96,6 +117,10 @@ impl Settings {
         }
     }
     pub fn save(&self) -> anyhow::Result<()> {
+        self.save_at(&Self::path())
+    }
+
+    fn save_at(&self, path: &Path) -> anyhow::Result<()> {
         ensure!(
             self.terminal_font_size
                 .is_none_or(|v| v.is_finite() && (6. ..=48.).contains(&v)),
@@ -105,7 +130,8 @@ impl Settings {
             self.keepalive() == self.ssh_keepalive_interval_seconds.unwrap_or(30),
             "Keepalive must be 0–86400 seconds"
         );
-        Self::update_at(&Self::path(), |current| {
+        Self::update_at(path, |current| {
+            current.local_shell = self.local_shell;
             current.terminal_font_size = self.terminal_font_size;
             current.ssh_keepalive_interval_seconds = self.ssh_keepalive_interval_seconds;
             current.theme = self.theme;
@@ -176,6 +202,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_shell_defaults_to_cmd_and_survives_settings_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"future":17}"#).unwrap();
+        let mut settings = Settings::load_at(&path).unwrap();
+        assert_eq!(settings.local_shell, LocalShell::Cmd);
+        for shell in [
+            LocalShell::PowerShell5,
+            LocalShell::PowerShell7,
+            LocalShell::Cmd,
+        ] {
+            settings.local_shell = shell;
+            settings.save_at(&path).unwrap();
+            settings = Settings::load_at(&path).unwrap();
+            assert_eq!(settings.local_shell, shell);
+            assert_eq!(settings.other["future"], 17);
+        }
+    }
 
     #[test]
     fn legacy_monitor_preferences_default_and_round_trip() {

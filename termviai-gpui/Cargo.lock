@@ -6732,6 +6732,7 @@ dependencies = [
  "termviai-broadcast",
  "termwiz",
  "thiserror 1.0.69",
+ "ttf-parser 0.25.1",
  "wezterm-ssh",
  "wezterm-term",
  "windows 0.61.3",

@@ -69,7 +69,7 @@ impl Theme {
                 line: "#ffffff12",
                 border_strong: "#ffffff21",
                 text: "#edf0f7",
-                muted: "#7e8699",
+                muted: "#7f879a",
                 accent: "#5e9eff",
                 soft: "#5e9eff1f",
                 cta_bg: "#f3f5f9",
@@ -140,7 +140,7 @@ impl Theme {
                 cta_hover: "#272e40",
                 cta_pressed: "#0f131c",
                 cta_text: "#ffffff",
-                danger_text: "#c82843",
+                danger_text: "#bf2640",
                 danger_bg: "#c8284312",
                 danger_hover: "#c8284322",
                 danger_border: "#c8284340",
@@ -243,6 +243,44 @@ impl Colors {
             6 => gpui::rgb(value).into(),
             8 => gpui::rgba(value).into(),
             _ => panic!("expected RRGGBB or RRGGBBAA"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_chain_text_contrasts_with_the_drawer_at_rest_and_on_hover() {
+        fn luminance(color: gpui::Rgba) -> f32 {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        }
+        for theme in Theme::ALL {
+            let c = theme.colors();
+            let rgb = |s: &str| Colors::color(s).to_rgb();
+            for (text, rest) in [
+                (c.muted, c.field),
+                (c.text, c.card),
+                (c.danger_text, c.danger_bg),
+            ] {
+                for background in [rest, c.hover] {
+                    let a = luminance(rgb(text));
+                    let b = luminance(rgb(c.side).blend(rgb(background)));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?}: {text} on {background} gives {ratio}:1"
+                    );
+                }
+            }
         }
     }
 }

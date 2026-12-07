@@ -50,14 +50,17 @@ impl AppView {
                 );
         } else {
             if problem == Issue::Attention {
-                actions = actions.child(
-                    self.action_button(
-                        "monitor-open-host",
-                        "Open terminal",
-                        IconName::SquareTerminal,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| s.connect(Some(host.clone()), w, cx))),
-                );
+                actions =
+                    actions.child(
+                        self.action_button(
+                            "monitor-open-host",
+                            "Open terminal",
+                            IconName::SquareTerminal,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.open_monitor_terminal(host.clone(), w, cx)
+                        })),
+                    );
             }
             actions = actions.child(
                 self.icon_label_button(
@@ -170,39 +173,47 @@ impl AppView {
             self.col().muted
         }
     }
-    fn command_block(&self, command: &str) -> Div {
-        let command = if command.is_empty() {
-            "Command unavailable"
-        } else {
-            command
-        };
-        let mut start = 0;
-        let highlights = command
-            .split_inclusive(char::is_whitespace)
-            .filter_map(|part| {
-                let offset = start;
-                start += part.len();
-                let word = part.trim_end();
-                word.starts_with('-').then(|| {
-                    (
-                        offset..offset + word.len(),
-                        HighlightStyle {
-                            color: Some(self.c(self.col().accent)),
-                            ..Default::default()
-                        },
-                    )
-                })
-            });
+    fn process_field(
+        &self,
+        key: SharedString,
+        label: &'static str,
+        value: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = w.use_keyed_state(key, cx, |w, cx| {
+            InputState::new(w, cx)
+                .auto_grow(1, usize::MAX)
+                .placeholder("Unavailable")
+                .default_value(value.to_owned())
+        });
+        // Keep the selection through monitor samples that report the same value.
+        if state.read(cx).value().as_ref() != value {
+            state.update(cx, |s, cx| s.set_value(value.to_owned(), w, cx));
+        }
+
         div()
+            .w_full()
             .min_w_0()
-            .p_3()
-            .rounded(px(8.))
-            .bg(self.c(self.col().code_bg))
-            .border_1()
-            .border_color(self.c(self.col().line))
-            .font_family("JetBrains Mono")
-            .text_size(px(11.5))
-            .child(StyledText::new(command.to_owned()).with_highlights(highlights))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.section_label(label))
+            .child(
+                Input::new(&state)
+                    .disabled(true)
+                    .appearance(false)
+                    .w_full()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(self.c(self.col().line))
+                    .bg(self.c(self.col().code_bg))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(12.)),
+            )
     }
     fn monitor_bar(&self, value: Option<f64>) -> Div {
         div()
@@ -274,7 +285,7 @@ impl AppView {
                 }
             }))
     }
-    pub(super) fn monitor_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn monitor_page(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let main = self.monitor_main(w, cx);
         div()
             .id("monitor-surface")
@@ -299,7 +310,7 @@ impl AppView {
             })
             .into_any_element()
     }
-    fn monitor_main(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn monitor_main(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let selected = self
             .monitor_detail
             .filter(|(id, _, _)| *id < self.monitor.entries.len());
@@ -651,7 +662,7 @@ impl AppView {
                         .max_w_full()
                         .h_full()
                         .when(!beside, |d| d.absolute().top_0().right_0().shadow_lg())
-                        .child(self.monitor_inspector(cx)),
+                        .child(self.monitor_inspector(w, cx)),
                 )
             })
             .into_any_element()
@@ -958,7 +969,7 @@ impl AppView {
             }))
             .into_any_element()
     }
-    fn monitor_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn monitor_inspector(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scope = self
             .monitor_detail
             .and_then(|(id, n, d)| n.map(|n| (id, n, d)));
@@ -1156,47 +1167,19 @@ impl AppView {
                                 })),
                         )
                         .when(self.expanded_process == Some((id, p.pid)), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1()
-                                    .child(self.mono(format!(
-                                        "Working directory: {}",
-                                        if p.cwd.is_empty() {
-                                            "Unavailable"
-                                        } else {
-                                            &p.cwd
-                                        }
-                                    )))
-                                    .when(!p.cwd.is_empty(), |d| {
-                                        d.child(self.process_copy(
-                                            id,
-                                            p.pid,
-                                            "cwd",
-                                            p.cwd.clone(),
+                            d.children(
+                                [("WORKING DIRECTORY", &p.cwd), ("COMMAND", &p.command)].map(
+                                    |(label, value)| {
+                                        self.process_field(
+                                            format!("process-field-{id}-{}-{label}", p.pid).into(),
+                                            label,
+                                            value,
+                                            w,
                                             cx,
-                                        ))
-                                    }),
+                                        )
+                                    },
+                                ),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(self.muted("COMMAND"))
-                                    .when(!p.command.is_empty(), |d| {
-                                        d.child(self.process_copy(
-                                            id,
-                                            p.pid,
-                                            "command",
-                                            p.command.clone(),
-                                            cx,
-                                        ))
-                                    }),
-                            )
-                            .child(self.command_block(&p.command))
                         })
                         .child(self.mono(locations(snapshot, p.pid)))
                 }))
@@ -1513,44 +1496,6 @@ impl AppView {
                     })),
             )
             .into_any_element()
-    }
-    fn process_copy(
-        &self,
-        id: usize,
-        pid: u32,
-        kind: &'static str,
-        text: String,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let key = format!("monitor-copy-{id}-{pid}-{kind}");
-        let copied = self
-            .copied_hint
-            .as_ref()
-            .is_some_and(|(k, t)| k == &key && t.elapsed() < Duration::from_millis(1500));
-        self.icon(
-            SharedString::from(key.clone()),
-            if copied {
-                IconName::Check
-            } else {
-                IconName::Copy
-            },
-        )
-        .size(px(22.))
-        .when(copied, |d| d.text_color(self.c(self.col().green)))
-        .on_mouse_down(MouseButton::Left, preserve_input_focus)
-        .on_click(cx.listener(move |s, _, _, cx| {
-            cx.stop_propagation();
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-            s.copied_hint = Some((key.clone(), Instant::now()));
-            s.show_toast(
-                if kind == "cwd" {
-                    "Working directory copied"
-                } else {
-                    "Command copied"
-                },
-                cx,
-            );
-        }))
     }
 }
 

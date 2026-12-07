@@ -33,87 +33,107 @@ impl AppView {
     }
 
     pub(super) fn chain_section(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
-        let target = self.chain_target(f, &f.chain, cx);
-        let route = self.store.chain_hops(&target).map(|hops| {
-            hops.into_iter()
-                .map(|(h, _)| h.label.as_str())
-                .collect::<Vec<_>>()
-                .join(" → ")
-        });
-        let summary = if !f.legacy_jump.is_empty() {
-            format!("OpenSSH · {}", f.legacy_jump)
-        } else {
-            match route {
-                Ok(s) if s.is_empty() => "Direct connection".into(),
-                Ok(s) => s,
-                Err(_) => "Chain needs attention".into(),
-            }
-        };
-        let header = div()
-            .id("toggle-host-chain")
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h(px(44.))
-            .px_3()
-            .rounded_md()
-            .hover(|d| d.bg(self.c(self.col().hover)))
-            .focus(|d| d.bg(self.c(self.col().soft)))
-            .child(
-                Icon::new(if f.chain_open {
-                    IconName::ChevronDown
+        let mut target = self.chain_target(f, &f.chain, cx);
+        target.jump_host.clone_from(&f.legacy_jump);
+        let c = self.col();
+        let (background, border, icon, summary, badge) = match self.store.chain_hops(&target) {
+            Ok(hops) if hops.is_empty() && f.legacy_jump.is_empty() => (
+                c.field,
+                c.line,
+                c.muted,
+                self.muted("Direct connection"),
+                None,
+            ),
+            Ok(hops) => {
+                let (summary, badge) = if f.legacy_jump.is_empty() {
+                    let n = hops.len();
+                    let names = hops
+                        .iter()
+                        .map(|(host, _)| host.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    (
+                        names,
+                        format!("{n} {}", if n == 1 { "hop" } else { "hops" }),
+                    )
                 } else {
-                    IconName::ChevronRight
-                })
-                .size(px(16.)),
-            )
-            .child(div().flex_shrink_0().child("Host Chaining"))
-            .child(
-                self.muted(summary)
-                    .min_w_0()
-                    .flex_1()
-                    .text_right()
-                    .truncate(),
-            )
-            .on_click(
-                cx.listener(|s, _, _, cx| s.edit_chain_form(|f| f.chain_open = !f.chain_open, cx)),
-            );
+                    (f.legacy_jump.clone(), "OpenSSH".into())
+                };
+                (
+                    c.card,
+                    c.line,
+                    c.accent,
+                    self.mono(summary)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(self.c(c.text)),
+                    Some(self.badge(badge)),
+                )
+            }
+            Err(_) => (
+                c.danger_bg,
+                c.danger_border,
+                c.danger_text,
+                self.muted("Chain needs attention")
+                    .text_color(self.c(c.danger_text)),
+                Some(
+                    self.badge("Check")
+                        .bg(transparent_black())
+                        .border_color(self.c(c.danger_border))
+                        .text_color(self.c(c.danger_text)),
+                ),
+            ),
+        };
         div()
             .flex()
             .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(self.c(self.col().line))
-            .child(header)
-            .when(f.chain_open, |d| {
-                d.child(
-                    div().px_3().pb_3().child(
-                        self.button(
-                            "open-chain",
-                            if f.chain.is_empty() && f.legacy_jump.is_empty() {
-                                "Add chain"
-                            } else {
-                                "Edit chain"
+            .gap(px(6.))
+            .child(self.muted("Host Chaining").text_size(px(12.)))
+            .child(
+                div()
+                    .id("open-chain")
+                    .w_full()
+                    .min_w_0()
+                    .h(px(36.))
+                    .px_3()
+                    .rounded(px(6.))
+                    .bg(self.c(background))
+                    .border_1()
+                    .border_color(self.c(border))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .hover(|d| d.bg(self.c(c.hover)).border_color(self.c(c.border_strong)))
+                    .focus(|d| d.border_color(self.c(c.accent)))
+                    .child(
+                        svg()
+                            .path("termviai/waypoints.svg")
+                            .size(px(15.))
+                            .flex_shrink_0()
+                            .text_color(self.c(icon)),
+                    )
+                    .child(summary.flex_1().min_w_0().truncate().text_size(px(12.5)))
+                    .children(badge.map(|b| b.flex_shrink_0()))
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(14.))
+                            .text_color(self.c(c.muted)),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.edit_chain_form(
+                            |f| {
+                                f.chain_editor = Some(ChainEditor {
+                                    chain: f.chain.clone(),
+                                    picks: None,
+                                    legacy: f.legacy_jump.clone(),
+                                });
                             },
+                            cx,
                         )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.edit_chain_form(
-                                |f| {
-                                    f.chain_editor = Some(ChainEditor {
-                                        chain: f.chain.clone(),
-                                        picks: None,
-                                        legacy: f.legacy_jump.clone(),
-                                    })
-                                },
-                                cx,
-                            )
-                        })),
-                    ),
-                )
-            })
+                    })),
+            )
             .into_any_element()
     }
 

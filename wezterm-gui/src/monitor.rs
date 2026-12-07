@@ -289,6 +289,7 @@ struct Completed {
     session: Option<Session>,
 }
 pub struct Entry {
+    refresh_host: bool,
     pub host: Host,
     pub paused: bool,
     pub snapshot: Option<Snapshot>,
@@ -318,6 +319,7 @@ impl Drop for Entry {
 impl Entry {
     fn new(host: Host) -> Self {
         Self {
+            refresh_host: false,
             host,
             paused: false,
             snapshot: None,
@@ -339,6 +341,23 @@ impl Entry {
             cancel: Arc::new(AtomicBool::new(false)),
             next: Instant::now(),
         }
+    }
+    fn apply_host_change(&mut self, store: &HostStore) {
+        if !self.refresh_host || self.stopping || self.job_stop || self.pending_stop.is_some() {
+            return;
+        }
+        // Keep a successful collector on the endpoint that produced its snapshot.
+        if !self.paused
+            && self.error.is_empty()
+            && self.snapshot.is_some()
+            && (self.session.is_some() || self.busy())
+        {
+            return;
+        }
+        let paused = self.paused;
+        let host = store.current_host(&self.host).unwrap_or(&self.host).clone();
+        *self = Entry::new(host);
+        self.paused = paused;
     }
     fn verified_stop_targets(&mut self, targets: Vec<Target>) -> Vec<Target> {
         targets
@@ -561,7 +580,12 @@ impl Monitor {
         let mut m = Self::default();
         match std::fs::read(HostStore::path().with_file_name("monitor.json")) {
             Ok(data) => match serde_json::from_slice::<Preferences>(&data) {
-                Ok(p) => return Self::from_preferences(p),
+                Ok(p) => {
+                    m = Self::from_preferences(p);
+                    if let Ok(store) = HostStore::load() {
+                        m.hosts_changed(&store, &store);
+                    }
+                }
                 Err(e) => {
                     m.load_error = format!(
                         "Monitor preferences could not be read; original file preserved: {e}"
@@ -696,6 +720,18 @@ impl Monitor {
         }
         Ok(())
     }
+    pub fn hosts_changed(&mut self, before: &HostStore, store: &HostStore) {
+        for entry in &mut self.entries {
+            if store.connection_changed(before, &entry.host) {
+                entry.refresh_host = true;
+                entry.apply_host_change(store);
+            } else if !entry.refresh_host {
+                if let Some(current) = store.current_host(&entry.host) {
+                    entry.host = current.clone();
+                }
+            }
+        }
+    }
     pub fn tick(&mut self, store: &HostStore, config: impl Fn(&Host) -> anyhow::Result<ConfigMap>) {
         let mut trust = TrustSnapshot::default();
         for e in &mut self.entries {
@@ -712,6 +748,7 @@ impl Monitor {
                     e.completed(done, self.interval, Instant::now());
                 }
             }
+            e.apply_host_change(store);
             if !e.busy() {
                 if let Some(targets) = e.pending_stop.take() {
                     let targets = e.verified_stop_targets(targets);
@@ -739,7 +776,14 @@ impl Monitor {
             }
             if e.sampling_due(Instant::now()) {
                 let cfg = (|| {
-                    let mut h=store.hosts.iter().find(|h|same_host(h,&e.host)).context("Host changed or was removed. Remove this monitor and add the current Host.")?.clone();
+                    if e.session.is_some() {
+                        return Ok(ConfigMap::default());
+                    }
+                    let mut h = store
+                        .current_host(&e.host)
+                        .context("Host changed or was removed. Choose a current Host.")?
+                        .clone();
+                    e.host = h.clone();
                     h.resolve_identity(store)?;
                     config(&h)
                 })();
@@ -840,6 +884,35 @@ mod tests {
             COLLECT_TIMEOUT,
         )
     }
+    #[test]
+    fn changed_host_clears_failed_sample_backoff_but_preserves_pause() {
+        let host = Host {
+            label: "server".into(),
+            address: "old.example".into(),
+            port: 22,
+            ..Default::default()
+        };
+        let before = HostStore {
+            hosts: vec![host.clone()],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.hosts[0].chain_id = host.chain_key();
+        after.hosts[0].address = "new.example".into();
+        for paused in [true, false] {
+            let mut monitor = Monitor::default();
+            monitor.add(host.clone());
+            let entry = &mut monitor.entries[0];
+            entry.failed(anyhow::anyhow!(FailureKind::Attention), Instant::now());
+            entry.paused = paused;
+            monitor.hosts_changed(&before, &after);
+            let entry = &monitor.entries[0];
+            assert_eq!(entry.host.address, "new.example");
+            assert!(entry.error.is_empty());
+            assert_eq!(entry.sampling_due(Instant::now()), !paused);
+        }
+    }
+
     #[test]
     fn picker_excludes_existing_hosts_and_preserves_account_identity() {
         let mut m = Monitor::default();

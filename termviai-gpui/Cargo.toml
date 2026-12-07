@@ -29,6 +29,7 @@ smol = "2"
 tempfile = "3"
 base64 = "0.22"
 thiserror = "1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 log = "0.4"
 env_logger = "0.11"
 

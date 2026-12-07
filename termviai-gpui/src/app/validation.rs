@@ -44,6 +44,7 @@ impl AppView {
             id: "validation-no-secret".into(),
             label: "Developer".into(),
             username: "developer".into(),
+            ..Default::default()
         });
         match scene {
             "chrome" => {
@@ -190,8 +191,357 @@ mod tests {
             .with_assets(crate::Assets)
             .run(move |cx| {
                 gpui_component::init(cx);
+                crate::terminal_view::fonts::register(cx.text_system());
                 run(cx);
             });
+    }
+
+    #[test]
+    fn host_edit_retries_failed_panes_and_preserves_connected_panes() {
+        use super::{Authentication, Host, HostStore, Phase};
+        use std::sync::Arc;
+        native_test(
+            "host_edit_retries_failed_panes_and_preserves_connected_panes",
+            |cx| {
+                let host = Host {
+                    label: "fixture".into(),
+                    address: "old.invalid".into(),
+                    port: 22,
+                    authentication: Some(Authentication::Password),
+                    ..Default::default()
+                };
+                HostStore {
+                    hosts: vec![host.clone()],
+                    ..Default::default()
+                }
+                .save()
+                .unwrap();
+                cx.open_window(
+                    WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |w, cx| {
+                        let app = cx.new(|cx| AppView::new(w, cx));
+                        app.update(cx, |s, cx| {
+                            let failed = s.spawn_pane(Some(host.clone()), w, cx);
+                            let live = s.spawn_pane(Some(host.clone()), w, cx);
+                            s.open_monitor_terminal(host.clone(), w, cx);
+                            let quick = s.monitor_active_terminal.unwrap();
+                            let live_session = s.panes[&live].session.clone();
+                            live_session.state.lock().unwrap().connected = true;
+                            let old_attempt = s.panes[&failed].session.clone();
+                            old_attempt
+                                .auth
+                                .update(Phase::Failed, "Fixture failure".into());
+                            s.change_store(w, cx, |store| {
+                                store.hosts[0].chain_id = host.chain_key();
+                                store.hosts[0].address = "new.invalid".into();
+                                Ok(())
+                            })
+                            .unwrap();
+                            assert!(Arc::ptr_eq(&live_session, &s.panes[&live].session));
+                            assert_eq!(
+                                s.panes[&live].host.as_ref().unwrap().address,
+                                "old.invalid"
+                            );
+                            for id in [failed, quick] {
+                                assert_eq!(s.panes[&id].session.route[0].address, "new.invalid");
+                            }
+                            assert!(!Arc::ptr_eq(&old_attempt, &s.panes[&failed].session));
+                            assert_eq!(s.focused, Some(quick));
+                            let retry = s.panes[&failed].session.clone();
+                            s.change_store(w, cx, |store| {
+                                store.hosts[0].label = "renamed".into();
+                                Ok(())
+                            })
+                            .unwrap();
+                            assert!(Arc::ptr_eq(&retry, &s.panes[&failed].session));
+                            // Let the old authenticated pane disconnect, then use the same manual retry as the footer.
+                            {
+                                let mut st = live_session.state.lock().unwrap();
+                                st.connected = false;
+                                st.ended = true;
+                            }
+                            s.reconnect_pane(live, w, cx);
+                            assert_eq!(s.panes[&live].session.route[0], s.store.hosts[0]);
+                            let restored = s.spawn_pane(Some(host), w, cx);
+                            assert_eq!(s.panes[&restored].session.route[0], s.store.hosts[0]);
+                        });
+                        cx.new(|cx| gpui_component::Root::new(app, w, cx))
+                    },
+                )
+                .unwrap();
+                cx.quit();
+            },
+        );
+    }
+
+    #[test]
+    fn existing_hosts_drawer_moves_checked_hosts_across_searches() {
+        use gpui::{Focusable, Keystroke};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::{
+            Foundation::{HWND, WPARAM},
+            UI::WindowsAndMessaging::{SendMessageW, WM_KEYUP},
+        };
+        native_test(
+            "existing_hosts_drawer_moves_checked_hosts_across_searches",
+            |cx| {
+                let mut store = super::HostStore::default();
+                let target = store.add_group("HiDevLab", "").unwrap();
+                let other = store.add_group("blue-c-4", "").unwrap();
+                for (label, group) in [
+                    ("already", target.as_str()),
+                    ("jump", other.as_str()),
+                    ("free", ""),
+                ] {
+                    let mut host = super::Host::quick_connect(label).unwrap();
+                    host.group_id = group.into();
+                    host.group = store.group_path(group);
+                    store.hosts.push(host);
+                }
+                store.save().unwrap();
+                let mut app = None;
+                let window = cx
+                    .open_window(
+                        WindowOptions {
+                            show: false,
+                            focus: false,
+                            ..Default::default()
+                        },
+                        |w, cx| {
+                            let view = cx.new(|cx| AppView::new(w, cx));
+                            view.update(cx, |s, cx| {
+                                s.initialize(false, w, cx);
+                                s.page = Page::Hosts;
+                                s.group = target.clone();
+                                s.open_form(FormKind::Existing(target.clone()), w, cx);
+                            });
+                            app = Some(view.clone());
+                            let surface = cx.new(|_| Surface(size(px(1280.), px(820.)), view));
+                            cx.new(|cx| gpui_component::Root::new(surface, w, cx))
+                        },
+                    )
+                    .unwrap();
+                let app = app.unwrap();
+                let handle = cx
+                    .update_window(window.into(), |_, w, cx| {
+                        w.draw(cx).clear();
+                        w.dispatch_keystroke(Keystroke::parse("ctrl-enter").unwrap(), cx);
+                        let form = app.read(cx).drawer.as_ref().unwrap();
+                        assert!(form.selected.is_empty() && form.error.is_empty());
+                        let RawWindowHandle::Win32(handle) =
+                            HasWindowHandle::window_handle(w).unwrap().as_raw()
+                        else {
+                            unreachable!()
+                        };
+                        handle.hwnd
+                    })
+                    .unwrap();
+                cx.spawn(async move |cx| {
+                    // Deliver the native key-up between GPUI window updates, as Win32 does.
+                    for (query, expected) in
+                        [("", vec!["free"]), ("BLUE-C-4", vec!["free", "jump"])]
+                    {
+                        cx.update_window(window.into(), |_, w, cx| {
+                            let search =
+                                app.read(cx).drawer.as_ref().unwrap().fields["search"].clone();
+                            search.update(cx, |input, cx| input.set_value(query, w, cx));
+                            search.focus_handle(cx).focus(w);
+                            w.refresh();
+                            w.draw(cx).clear();
+                            w.focus_next();
+                            w.draw(cx).clear();
+                        })
+                        .unwrap();
+                        unsafe {
+                            SendMessageW(
+                                HWND(handle.get() as *mut _),
+                                WM_KEYUP,
+                                Some(WPARAM(0x0D)),
+                                None,
+                            );
+                        }
+                        cx.update(|cx| {
+                            let form = app.read(cx).drawer.as_ref().unwrap();
+                            assert_eq!(
+                                form.selected
+                                    .iter()
+                                    .map(|h| h.label.as_str())
+                                    .collect::<Vec<_>>(),
+                                expected
+                            );
+                        })
+                        .unwrap();
+                    }
+                    cx.update_window(window.into(), |_, w, cx| {
+                        w.draw(cx).clear();
+                        w.dispatch_keystroke(Keystroke::parse("ctrl-enter").unwrap(), cx);
+                        assert!(app.read(cx).drawer.is_none());
+                        let saved = super::HostStore::load().unwrap();
+                        assert_eq!(saved.hosts.len(), 3);
+                        assert!(saved.hosts.iter().all(|h| h.group_id == target));
+                        cx.quit();
+                    })
+                    .unwrap();
+                })
+                .detach();
+            },
+        );
+    }
+
+    #[test]
+    fn verify_card_contains_footer_with_logs_collapsed_and_expanded() {
+        native_test(
+            "verify_card_contains_footer_with_logs_collapsed_and_expanded",
+            |cx| {
+                for (width, height) in [(1282., 822.), (540., 360.)] {
+                    for logs in [false, true] {
+                        let card_row = ScrollHandle::new();
+                        let footer = ScrollHandle::new();
+                        let mut scroll = ScrollHandle::new();
+                        let options = WindowOptions {
+                            show: false,
+                            focus: false,
+                            ..Default::default()
+                        };
+                        let message = concat!(
+                            "First connection to 192.0.2.123:22.\n",
+                            "Presented fingerprint: SHA256:btoKhMEtAZZ7TG1uemePD2thW2Z2mop60bE9b8Dx+uk"
+                        );
+                        cx.open_window(options, |w, cx| {
+                            let app = cx.new(|cx| AppView::new(w, cx));
+                            app.update(cx, |s, cx| {
+                                // An unresolved hop ends locally without making a network connection.
+                                s.initialize(false, w, cx);
+                                let mut host = super::Host::quick_connect("192.0.2.123").unwrap();
+                                host.label = "im-jump".into();
+                                host.chain = vec!["missing-test-hop".into()];
+                                s.connect(Some(host), w, cx);
+                                let pane = s.panes.get_mut(&s.focused.unwrap()).unwrap();
+                                let deadline =
+                                    std::time::Instant::now() + std::time::Duration::from_secs(3);
+                                while !pane.session.state.lock().unwrap().ended {
+                                    assert!(std::time::Instant::now() < deadline);
+                                    std::thread::sleep(std::time::Duration::from_millis(1));
+                                }
+                                let mut state = pane.session.state.lock().unwrap();
+                                state.ended = false;
+                                state.error.clear();
+                                drop(state);
+                                pane.session
+                                    .auth
+                                    .update(super::Phase::Verify, message.into());
+                                pane.show_auth_logs = logs;
+                                scroll = pane.auth_scroll.clone();
+                                s.scrollers.insert("measure-auth-card", card_row.clone());
+                                s.scrollers.insert("measure-auth-footer", footer.clone());
+                            });
+                            let surface = cx.new(|_| Surface(size(px(width), px(height)), app));
+                            cx.new(|cx| gpui_component::Root::new(surface, w, cx))
+                        })
+                        .unwrap();
+                        let card = card_row.bounds_for_item(0).expect("authentication card");
+                        assert!(card.top() >= scroll.bounds().top());
+                        for index in 0..2 {
+                            let button =
+                                footer.bounds_for_item(index).expect("verification action");
+                            let inset = card.bottom() - button.bottom();
+                            eprintln!(
+                                "Verify {width}x{height}, logs {logs}: card {card:?}, button {button:?}, bottom inset {inset:?}"
+                            );
+                            assert!(button.size.height >= px(30.) && inset >= px(12.));
+                            assert!(
+                                button.bottom()
+                                    <= scroll.bounds().bottom() + scroll.max_offset().height
+                            );
+                        }
+                        if card.size.height > scroll.bounds().size.height {
+                            assert!(scroll.max_offset().height > px(0.));
+                        } else {
+                            let top = card.top() - scroll.bounds().top();
+                            let bottom = scroll.bounds().bottom() - card.bottom();
+                            assert!((top - bottom).abs() <= px(2.));
+                        }
+                    }
+                }
+                cx.quit();
+            },
+        );
+    }
+
+    #[test]
+    fn terminal_shapes_private_use_prompt_icons_in_a_mixed_line() {
+        use crate::terminal_view::fonts;
+        use gpui::{TextRun, font, transparent_black};
+        native_test(
+            "terminal_shapes_private_use_prompt_icons_in_a_mixed_line",
+            |cx| {
+                cx.open_window(
+                    WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |w, cx| {
+                        for base in [font("JetBrains Mono"), fonts::text_font(cx.text_system())] {
+                            let cells = ["A", "\u{f17a}", "中", "\u{f07c}", "\u{f018d}", ">"];
+                            let runs: Vec<_> = cells
+                                .iter()
+                                .map(|cell| TextRun {
+                                    len: cell.len(),
+                                    font: fonts::for_cell(&base, cell),
+                                    color: transparent_black(),
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                })
+                                .collect();
+                            let icon_font = w.text_system().resolve_font(&runs[1].font);
+                            let line = fonts::shape_row(
+                                w.text_system(),
+                                cells.concat().into(),
+                                px(16.),
+                                &runs,
+                            )
+                            .unwrap();
+                            let mut icons = std::collections::HashSet::new();
+                            let mut offset = 0;
+                            for (i, cell) in cells.iter().enumerate() {
+                                if [1, 3, 4].contains(&i) {
+                                    let glyph = line
+                                        .unwrapped_layout
+                                        .runs
+                                        .iter()
+                                        .filter(|r| r.font_id == icon_font)
+                                        .flat_map(|r| &r.glyphs)
+                                        .find(|g| g.index == offset)
+                                        .unwrap_or_else(|| {
+                                            panic!(
+                                                "Missing icon at byte {offset}: {:?}",
+                                                line.unwrapped_layout
+                                            )
+                                        });
+                                    assert!(
+                                        icons.insert(glyph.id),
+                                        "Distinct icons must not collapse to a missing glyph"
+                                    );
+                                } else {
+                                    assert_eq!(runs[i].font, base);
+                                }
+                                offset += cell.len();
+                            }
+                        }
+                        let app = cx.new(|cx| AppView::new(w, cx));
+                        cx.new(|cx| gpui_component::Root::new(app, w, cx))
+                    },
+                )
+                .unwrap();
+                cx.quit();
+            },
+        );
     }
 
     #[test]
@@ -493,7 +843,7 @@ mod tests {
         use windows::Win32::{
             Foundation::{HWND, LPARAM, WPARAM},
             UI::WindowsAndMessaging::{
-                SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+                SendMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
                 WM_RBUTTONUP, WM_SIZE,
             },
         };
@@ -755,6 +1105,58 @@ mod tests {
                         std::process::exit(1);
                     }
                 }
+                // Exercise the two expanded read-only fields, including a refresh during selection.
+                let cwd = format!("/项目/{}", "long-directory/".repeat(10));
+                let command = format!("worker  --name '测试 & <job>'  {}", "--option=abc ".repeat(12));
+                let fields = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let _watch = cx.update(|cx| cx.observe_new({
+                    let fields = fields.clone();
+                    move |_: &mut super::InputState, _, cx| fields.borrow_mut().push(cx.entity())
+                })).unwrap();
+                cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        s.monitor_detail = Some((0, Some(0), None));
+                        s.expanded_process = Some((0, 42));
+                        s.monitor.entries[0].snapshot.as_mut().unwrap().processes = vec![
+                            super::monitor::Process {
+                                npu: 0, die: 0, pid: 42, name: "worker".into(),
+                                cwd: cwd.clone(), command: command.clone(), owner: "test".into(),
+                                token: String::new(), controllable: false, memory_mb: None,
+                            }
+                        ];
+                        cx.notify();
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                }).unwrap();
+                cx.update_window(window.into(), |_, w, cx| {
+                    use gpui::{Bounds, EntityInputHandler, Keystroke};
+                    for raw in [&cwd, &command] {
+                        let field = fields.borrow().iter()
+                            .find(|field| field.read(cx).value().as_ref() == raw.as_str())
+                            .expect("process field with the original value").clone();
+                        field.read(cx).focus_handle(cx).focus(w);
+                        w.draw(cx).clear();
+                        // An empty selection exercises the Copy binding without changing the user's clipboard.
+                        assert!(w.dispatch_keystroke(Keystroke::parse("ctrl-c").unwrap(), cx));
+                        for _ in 0..4 {
+                            w.dispatch_keystroke(Keystroke::parse("shift-right").unwrap(), cx);
+                        }
+                        app.update(cx, |_, cx| cx.notify());
+                        w.draw(cx).clear();
+                        field.update(cx, |s, cx| {
+                            let range = s.selected_text_range(false, w, cx).unwrap().range;
+                            let text = s.text_for_range(range, &mut None, w, cx).unwrap();
+                            assert_eq!(text, raw.chars().take(4).collect::<String>());
+                            let end = raw.encode_utf16().count();
+                            let first = s.bounds_for_range(0..0, Bounds::default(), w, cx).unwrap();
+                            let last = s.bounds_for_range(end..end, Bounds::default(), w, cx).unwrap();
+                            assert!(last.top() > first.top(), "long field must wrap");
+                            s.replace_text_in_range(None, "edit", w, cx);
+                            assert_eq!(s.value().as_ref(), raw.as_str(), "field must be read-only");
+                        });
+                    }
+                }).unwrap();
                 // Exercise the full form layer, including its animated hitboxes and backdrop.
                 for (width, theme) in [(1280., super::Theme::Ink), (780., super::Theme::Navy), (550., super::Theme::Light)] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
@@ -793,6 +1195,38 @@ mod tests {
                             std::process::exit(1);
                         }
                     }
+                    // Enter from the Port field's next tab stop must open every chain state directly.
+                    let keys = cx.update(|cx| app.read(cx).store.hosts.iter()
+                        .take(2).map(super::Host::chain_key).collect::<Vec<_>>()).unwrap();
+                    assert_eq!(keys.len(), 2);
+                    for (chain, legacy) in [(vec![], ""), (keys[..1].to_vec(), ""), (keys.clone(), ""),
+                        (vec!["missing-hop".into()], ""), (vec![], "user@gateway.example")] {
+                        cx.update_window(window.into(), |_, w, cx| {
+                            app.update(cx, |s, cx| {
+                                let mut target = super::Host::quick_connect("target.example").unwrap();
+                                target.chain = chain.clone();
+                                target.jump_host = legacy.into();
+                                s.open_form(FormKind::Host(Some(target)), w, cx);
+                                s.drawer.as_ref().unwrap().fields["port"].focus_handle(cx).focus(w);
+                            });
+                            w.refresh();
+                            w.draw(cx).clear();
+                            w.focus_next();
+                            w.draw(cx).clear();
+                        }).unwrap();
+                        unsafe { SendMessageW(hwnd, WM_KEYUP, Some(WPARAM(0x0D)), None); }
+                        let opened = cx.update(|cx| app.read(cx).drawer.as_ref()
+                            .and_then(|f| f.chain_editor.as_ref()).is_some_and(|editor| editor.chain == chain)).unwrap();
+                        if !opened {
+                            eprintln!("{theme:?}: Enter did not open the chain editor with draft {chain:?}");
+                            std::process::exit(1);
+                        }
+                    }
+                    cx.update_window(window.into(), |_, w, cx| app.update(cx, |s, cx| {
+                        s.drawer = None;
+                        s.focus.focus(w);
+                        cx.notify();
+                    })).unwrap();
                 }
                 unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(780., 820.))); }
                 let pin_path = super::HostStore::known_hosts_path();

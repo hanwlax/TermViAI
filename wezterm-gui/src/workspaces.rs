@@ -576,6 +576,7 @@ fn recent_key(
     Vec<String>,
     String,
 ) {
+    let host = library.workspace_host(host);
     let uses_identity = !host.identity_id.is_empty()
         && !matches!(
             host.authentication,
@@ -667,6 +668,7 @@ mod tests {
                 id: "identity-root".into(),
                 label: "Root".into(),
                 username: "root".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -832,6 +834,28 @@ mod tests {
         store.record_recent(&host("alice@SERVER-34")).unwrap();
         assert_eq!(store.recent[0].host.username, "alice");
         assert_eq!(store.recent[1].host.label, "Staging");
+    }
+
+    #[test]
+    fn reconnecting_an_edited_host_replaces_its_original_recent_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workspaces.json");
+        let old = host("alice@old.example");
+        let mut recent = WorkspaceStore::load_from(&path).unwrap();
+        recent.record_recent(&old).unwrap();
+        let mut new = old.clone();
+        new.chain_id = old.chain_key();
+        new.address = "new.example".into();
+        new.label = "Renamed".into();
+        let library = HostStore {
+            hosts: vec![new.clone()],
+            ..Default::default()
+        };
+        library.save_to(&path.with_file_name("hosts.json")).unwrap();
+        assert_eq!(library.workspace_host(&recent.recent[0].host), &new);
+        recent.record_recent(&new).unwrap();
+        assert_eq!(recent.recent.len(), 1);
+        assert_eq!(recent.recent[0].host, new);
     }
 
     #[test]

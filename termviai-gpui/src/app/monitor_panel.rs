@@ -25,12 +25,22 @@ impl AppView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reload_host_store(w, cx);
+        let Some(host) = self.store.current_host(&host).cloned() else {
+            self.fail("This monitored host was removed. Choose a current host.");
+            cx.notify();
+            return;
+        };
         let existing = self.monitor_terminals.iter().copied().find(|id| {
-            self.panes[id]
-                .host
-                .as_ref()
-                .is_some_and(|h| monitor::same_host(h, &host))
+            !self.panes[id].config_changed
+                && self.panes[id]
+                    .host
+                    .as_ref()
+                    .is_some_and(|h| monitor::same_host(h, &host))
         });
+        if let Some(id) = existing {
+            self.reconnect_pane(id, w, cx);
+        }
         let id = existing.unwrap_or_else(|| {
             let id = self.spawn_pane(Some(host), w, cx);
             self.monitor_terminals.push(id);

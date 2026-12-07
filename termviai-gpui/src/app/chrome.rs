@@ -1428,6 +1428,7 @@ impl AppView {
                                             MenuAction::Member(tab,pane)=>s.member(*tab,*pane,cx),
                                             MenuAction::EditService(rule)=>s.open_form(FormKind::Forward(Some(rule.clone())),w,cx),
                                             MenuAction::RetryService(id) => {
+                                                s.reload_host_store(w, cx);
                                                 let result = forwarding::manager().lock().unwrap().retry_waiting(id, &s.store);
                                                 s.notify_error(result, cx);
                                             }
@@ -1455,7 +1456,7 @@ impl AppView {
                                                 s.open_form(FormKind::Host(Some(h.clone())), w, cx)
                                             }
                                             MenuAction::Duplicate(h) => {
-                                                let r = s.change_store(|store| {
+                                                let r = s.change_store(w, cx, |store| {
                                                     store.duplicate_host(h).map(|_| ())
                                                 });
                                                 s.notify_error(r, cx);

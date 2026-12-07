@@ -3,6 +3,7 @@
 use crate::{
     authentication::{self, Candidate, Control, Phase},
     hosts::{Authentication, Host, HostStore},
+    settings::LocalShell,
     terminal_notifications::{Filter as BroadcastFilter, Inbox},
     theme::Theme,
 };
@@ -153,6 +154,52 @@ pub struct Session {
     tx: SyncSender<Request>,
     cancel: Arc<AtomicBool>,
 }
+#[cfg(windows)]
+fn find_powershell7(
+    program_files: Option<std::ffi::OsString>,
+    path: &std::ffi::OsStr,
+) -> anyhow::Result<std::path::PathBuf> {
+    let installed =
+        program_files.map(|dir| std::path::PathBuf::from(dir).join(r"PowerShell\7\pwsh.exe"));
+    let on_path = std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("pwsh.exe"));
+    installed.into_iter().chain(on_path).find(|file| file.is_file())
+        .context("PowerShell 7 was not found. Install it or choose another default local shell in Settings.")
+}
+
+#[cfg(windows)]
+fn local_command(shell: LocalShell) -> anyhow::Result<portable_pty::CommandBuilder> {
+    use std::{env, path::PathBuf};
+
+    let system32 = || -> anyhow::Result<PathBuf> {
+        Ok(
+            PathBuf::from(env::var_os("SystemRoot").context("Missing Windows system directory")?)
+                .join("System32"),
+        )
+    };
+    let program = match shell {
+        LocalShell::Cmd => system32()?.join("cmd.exe"),
+        LocalShell::PowerShell5 => system32()?.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+        LocalShell::PowerShell7 => find_powershell7(
+            env::var_os("ProgramFiles"),
+            &env::var_os("PATH").unwrap_or_default(),
+        )?,
+    };
+    let mut command = portable_pty::CommandBuilder::new(program);
+    command.arg(if shell == LocalShell::Cmd {
+        "/Q"
+    } else {
+        "-NoLogo"
+    });
+    Ok(command)
+}
+
+#[cfg(not(windows))]
+fn local_command(_: LocalShell) -> anyhow::Result<portable_pty::CommandBuilder> {
+    Ok(portable_pty::CommandBuilder::new("/bin/sh"))
+}
+
 impl Session {
     pub fn new(
         id: usize,
@@ -160,6 +207,17 @@ impl Session {
         store: &HostStore,
         theme: Theme,
         keepalive: u64,
+    ) -> Arc<Self> {
+        Self::new_with_shell(id, host, store, theme, keepalive, LocalShell::default())
+    }
+
+    pub fn new_with_shell(
+        id: usize,
+        host: Option<Host>,
+        store: &HostStore,
+        theme: Theme,
+        keepalive: u64,
+        local_shell: LocalShell,
     ) -> Arc<Self> {
         let route = host
             .as_ref()
@@ -183,12 +241,13 @@ impl Session {
             Ok(None) => (Vec::new(), None),
             Err(err) => (host.iter().cloned().collect(), Some(Err(err))),
         };
-        Self::start(id, host, theme, nodes, plan)
+        Self::start(id, host, theme, local_shell, nodes, plan)
     }
     fn start(
         id: usize,
         host: Option<Host>,
         theme: Theme,
+        local_shell: LocalShell,
         route: Vec<Host>,
         plan: Option<anyhow::Result<Vec<Vec<Candidate>>>>,
     ) -> Arc<Self> {
@@ -275,15 +334,7 @@ impl Session {
                         (Box::new(pty), Box::new(child))
                     } else {
                         let pair = portable_pty::native_pty_system().openpty(PtySize::default())?;
-                        let mut cmd = portable_pty::CommandBuilder::new(if cfg!(windows) {
-                            "cmd.exe"
-                        } else {
-                            "/bin/sh"
-                        });
-                        if cfg!(windows) {
-                            cmd.arg("/Q");
-                        }
-                        let child = pair.slave.spawn_command(cmd)?;
+                        let child = pair.slave.spawn_command(local_command(local_shell)?)?;
                         drop(pair.slave);
                         (pair.master, child)
                     };
@@ -780,6 +831,53 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn powershell7_lookup_supports_custom_install_paths_and_reports_missing_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().as_os_str();
+        assert!(
+            find_powershell7(None, path)
+                .unwrap_err()
+                .to_string()
+                .contains("PowerShell 7 was not found")
+        );
+        let executable = dir.path().join("pwsh.exe");
+        std::fs::write(&executable, []).unwrap();
+        assert_eq!(find_powershell7(None, path).unwrap(), executable);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selected_powershell_runs_the_expected_major_version() {
+        for (shell, major) in [
+            (LocalShell::PowerShell5, "5"),
+            (LocalShell::PowerShell7, "7"),
+        ] {
+            let command = match local_command(shell) {
+                Ok(command) => command,
+                Err(error) if shell == LocalShell::PowerShell7 => {
+                    assert!(error.to_string().contains("PowerShell 7 was not found"));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            let argv = command.get_argv();
+            let output = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$PSVersionTable.PSVersion.Major",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), major);
+        }
+    }
+
     #[test]
     fn local_pty_input_resize_broadcast_and_close() {
         let sessions: Vec<_> = (301..304)
@@ -837,6 +935,7 @@ mod tests {
             id,
             Some(Host::default()),
             Theme::Ink,
+            LocalShell::default(),
             vec![Host::default()],
             Some(Ok(vec![vec![Candidate {
                 label: "fixture".into(),

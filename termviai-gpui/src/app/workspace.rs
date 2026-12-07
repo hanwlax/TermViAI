@@ -68,6 +68,11 @@ impl AppView {
                 .get(view.hop)
                 .cloned()
                 .context("SSH node unavailable")?;
+            let original = self
+                .store
+                .current_host(&original)
+                .cloned()
+                .unwrap_or(original);
             let mut chosen = original.clone();
             chosen.authentication = Some(f.mode);
             let mut secret = String::new();
@@ -131,6 +136,49 @@ impl AppView {
             }
         }
         cx.notify();
+    }
+    fn auth_card(&self, view: &authentication::View, content: Div, footer: Div) -> Div {
+        let footer = footer.mt_3();
+        #[cfg(test)]
+        let footer = footer
+            .id("auth-footer")
+            .when_some(self.scrollers.get("measure-auth-footer"), |row, handle| {
+                row.track_scroll(handle)
+            });
+        // Let the wrapped text establish the body height before placing the footer.
+        div()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(440.))
+            .when(
+                matches!(
+                    view.phase,
+                    Phase::Verify | Phase::Waiting | Phase::Challenge
+                ),
+                |d| {
+                    d.p_3()
+                        .rounded(px(10.))
+                        .bg(self.c(self.col().card))
+                        .border_1()
+                        .border_color(self.c(if view.host_key_changed {
+                            self.col().danger_border
+                        } else {
+                            self.col().line
+                        }))
+                },
+            )
+            .child(content)
+            .when(
+                matches!(
+                    view.phase,
+                    Phase::Verify
+                        | Phase::Waiting
+                        | Phase::Challenge
+                        | Phase::Failed
+                        | Phase::Closed
+                ),
+                |d| d.child(footer),
+            )
     }
     pub(super) fn auth_view(&self, id: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.panes[&id];
@@ -210,7 +258,12 @@ impl AppView {
                 )
                 .child(self.muted("Compare the fingerprint with one from a trusted source."));
         } else if !view.error.is_empty() {
-            content = content.child(self.notice("SSH connection error", view.error.clone()));
+            let label = if p.host.is_some() {
+                "SSH connection error"
+            } else {
+                "Local terminal error"
+            };
+            content = content.child(self.notice(label, view.error.clone()));
         }
         if view.phase == Phase::Waiting {
             if let Some(f) = &p.form {
@@ -272,6 +325,12 @@ impl AppView {
                     .border_1()
                     .border_color(self.c(self.col().line))
                     .bg(self.c(self.col().code_bg))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(view.logs.is_empty(), |d| {
+                        d.child(self.mono("No connection events recorded yet."))
+                    })
                     .children(
                         view.logs
                             .iter()
@@ -284,18 +343,7 @@ impl AppView {
             .flex_wrap()
             .justify_center()
             .gap_2()
-            .flex_shrink_0()
-            .when(
-                matches!(
-                    view.phase,
-                    Phase::Verify
-                        | Phase::Waiting
-                        | Phase::Challenge
-                        | Phase::Failed
-                        | Phase::Closed
-                ),
-                |d| d.pt_3(),
-            );
+            .flex_shrink_0();
         match view.phase {
             Phase::Verify => {
                 let control = p.session.auth.clone();
@@ -337,16 +385,9 @@ impl AppView {
                 )
             }
             Phase::Failed if view.retry_hop => {
-                let revision = view.revision;
                 footer = footer.child(
                     self.primary_button(("retry-hop", id), "Retry node")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            let result = s.panes[&id]
-                                .session
-                                .auth
-                                .respond(revision, authentication::Command::RetryHop);
-                            s.notify_error(result, cx);
-                        })),
+                        .on_click(cx.listener(move |s, _, w, cx| s.reconnect_pane(id, w, cx))),
                 );
             }
             Phase::Failed | Phase::Closed => {
@@ -362,51 +403,35 @@ impl AppView {
             }
             _ => {}
         }
+        let card_row = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.auth_card(&view, content, footer));
+        #[cfg(test)]
+        let card_row = card_row
+            .id(("auth-card-row", id))
+            .when_some(self.scrollers.get("measure-auth-card"), |row, handle| {
+                row.track_scroll(handle)
+            });
         div()
             .track_focus(&p.view.focus_handle(cx))
-            .flex()
-            .flex_col()
+            .relative()
             .size_full()
             .bg(self.c(self.col().bg))
             .child(
                 div()
                     .id(("auth-scroll", id))
-                    .relative()
-                    .track_scroll(&self.panes[&id].auth_scroll)
-                    .vertical_scrollbar(&self.panes[&id].auth_scroll)
-                    .flex_1()
-                    .min_h_0()
+                    .absolute()
+                    .inset_0()
+                    .track_scroll(&p.auth_scroll)
+                    .vertical_scrollbar(&p.auth_scroll)
                     .overflow_y_scroll()
                     .p_4()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .my_auto()
-                            .mx_auto()
-                            .w_full()
-                            .max_w(px(440.))
-                            .flex_shrink_0()
-                            .when(
-                                matches!(
-                                    view.phase,
-                                    Phase::Verify | Phase::Waiting | Phase::Challenge
-                                ),
-                                |d| {
-                                    d.p_3()
-                                        .rounded(px(10.))
-                                        .bg(self.c(self.col().card))
-                                        .border_1()
-                                        .border_color(self.c(if view.host_key_changed {
-                                            self.col().danger_border
-                                        } else {
-                                            self.col().line
-                                        }))
-                                },
-                            )
-                            .child(content)
-                            .child(footer),
-                    ),
+                    .grid()
+                    .grid_cols(1)
+                    .child(card_row),
             )
             .into_any_element()
     }

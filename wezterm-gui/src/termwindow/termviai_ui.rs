@@ -2852,6 +2852,12 @@ impl TermviaiUi {
                 "An identity with this name already exists."
             );
             let identity = Identity {
+                credential_revision: f
+                    .auth
+                    .original_identity
+                    .as_ref()
+                    .map_or(0, |i| i.credential_revision)
+                    + u64::from(!f.fields[2].value.is_empty()),
                 id: id.clone(),
                 label,
                 username,
@@ -2882,6 +2888,11 @@ impl TermviaiUi {
         } else {
             let v: Vec<String> = f.fields.iter().map(|v| v.value.clone()).collect();
             let mut host = Host {
+                chain_id: f
+                    .original
+                    .as_ref()
+                    .map(Host::chain_key)
+                    .unwrap_or_else(new_credential_id),
                 label: v[0].clone(),
                 address: v[1].clone(),
                 port: v[2]
@@ -9528,6 +9539,7 @@ mod tests {
                 id: "test-identity-ref".into(),
                 label: "Ops".into(),
                 username: "deploy".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -9669,6 +9681,7 @@ mod tests {
             id: "opaque".into(),
             label: "Ops".into(),
             username: "root".into(),
+            ..Default::default()
         }));
         let form = ui.form.as_ref().unwrap();
         assert_eq!(form.password_index(), Some(2));
@@ -9700,6 +9713,7 @@ mod tests {
                 id: "identity".into(),
                 label: "Ops".into(),
                 username: "root".into(),
+                ..Default::default()
             }],
         };
         let copy = store.duplicate_host(&host).unwrap();

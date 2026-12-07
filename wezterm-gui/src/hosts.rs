@@ -354,6 +354,7 @@ impl KeyFile {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Identity {
+    pub credential_revision: u64,
     pub id: String,
     pub label: String,
     pub username: String,
@@ -371,7 +372,7 @@ pub struct HostGroup {
     pub parent_id: String,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostStore {
     pub groups: Vec<HostGroup>,
@@ -429,6 +430,77 @@ impl<'a> ChainIndex<'a> {
 }
 
 impl HostStore {
+    /// A legacy record's key is frozen on its first edit. Never select an
+    /// ambiguous legacy record by label or network address alone.
+    pub fn current_host<'a>(&'a self, snapshot: &Host) -> Option<&'a Host> {
+        let key = snapshot.chain_key();
+        let mut matches = self.hosts.iter().filter(|h| h.chain_key() == key);
+        let first = matches.next()?;
+        if matches.next().is_none() {
+            Some(first)
+        } else {
+            self.hosts.iter().find(|h| *h == snapshot)
+        }
+    }
+
+    /// Workspaces and history also support independent, unsaved SSH destinations.
+    pub fn workspace_host<'a>(&'a self, snapshot: &'a Host) -> &'a Host {
+        self.current_host(snapshot).unwrap_or(snapshot)
+    }
+
+    pub fn connection_changed(&self, before: &Self, snapshot: &Host) -> bool {
+        let old = before.current_host(snapshot);
+        let new = self.current_host(snapshot);
+        if old.is_some() != new.is_some() {
+            return true;
+        }
+        let old = old.unwrap_or(snapshot);
+        let new = new.unwrap_or(snapshot);
+        let changed = |a: &Host, b: &Host| {
+            a.address != b.address
+                || a.port != b.port
+                || a.jump_host != b.jump_host
+                || a.chain != b.chain
+                || a.username != b.username
+                || a.key_username != b.key_username
+                || a.authentication != b.authentication
+                || a.credential_ref() != b.credential_ref()
+                || a.identity_id != b.identity_id
+                || a.key_label != b.key_label
+                || a.identity_file != b.identity_file
+                || before
+                    .keys
+                    .iter()
+                    .find(|k| k.matches_label(&a.key_label))
+                    .map(|k| &k.path)
+                    != self
+                        .keys
+                        .iter()
+                        .find(|k| k.matches_label(&b.key_label))
+                        .map(|k| &k.path)
+                || before
+                    .identities
+                    .iter()
+                    .find(|i| i.id == a.identity_id)
+                    .map(|i| (&i.username, i.credential_revision))
+                    != self
+                        .identities
+                        .iter()
+                        .find(|i| i.id == b.identity_id)
+                        .map(|i| (&i.username, i.credential_revision))
+        };
+        if changed(old, new) {
+            return true;
+        }
+        match (before.chain_hops(old), self.chain_hops(new)) {
+            (Ok(a), Ok(b)) => {
+                a.len() != b.len() || a.iter().zip(&b).any(|((a, _), (b, _))| changed(a, b))
+            }
+            (Err(_), Err(_)) => false,
+            _ => true,
+        }
+    }
+
     pub fn chain_index(&self) -> ChainIndex<'_> {
         let mut hosts = std::collections::HashMap::new();
         for host in &self.hosts {
@@ -955,6 +1027,43 @@ pub fn connect_background_route(
 mod tests {
     use super::*;
     #[test]
+    fn host_change_follows_legacy_hops_and_credential_refs_but_ignores_organization() {
+        let hop = Host {
+            address: "jump.example".into(),
+            identity_id: "jump-identity".into(),
+            ..Default::default()
+        };
+        let target = Host {
+            address: "target.example".into(),
+            chain: vec![hop.chain_key()],
+            ..Default::default()
+        };
+        let mut before = HostStore {
+            hosts: vec![hop.clone(), target.clone()],
+            ..Default::default()
+        };
+        before.identities.push(Identity {
+            id: "jump-identity".into(),
+            ..Default::default()
+        });
+        let mut next = before.clone();
+        next.hosts[0].chain_id = hop.chain_key();
+        next.hosts[0].label = "New label".into();
+        next.hosts[1].group = "New group".into();
+        assert!(!next.connection_changed(&before, &target));
+        next.identities[0].credential_revision += 1;
+        assert!(next.connection_changed(&before, &target));
+        next.identities[0].credential_revision = 0;
+
+        next.hosts[0].address = "replacement.example".into();
+        assert!(next.connection_changed(&before, &target));
+        assert_eq!(
+            next.current_host(&hop).unwrap().address,
+            "replacement.example"
+        );
+    }
+
+    #[test]
     fn saved_host_chains_expand_in_order_and_keep_inherited_ownership() {
         let mut first = Host::quick_connect("first.example").unwrap();
         let first_id = first.chain_key();
@@ -1270,6 +1379,7 @@ mod tests {
             id: "opaque-ref".into(),
             label: "Operations".into(),
             username: "deploy".into(),
+            ..Default::default()
         });
         store.hosts[0].identity_id = "opaque-ref".into();
         let mut host = store.hosts[0].clone();
@@ -1309,6 +1419,7 @@ mod tests {
                 id: "identity-ref".into(),
                 label: "Ops".into(),
                 username: "selected-user".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1348,6 +1459,7 @@ mod tests {
                 id: "identity".into(),
                 label: "Ops".into(),
                 username: "deploy".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -1501,6 +1613,7 @@ mod terminal_fallback_tests {
                 id: "ops-id".into(),
                 label: "Ops".into(),
                 username: "identity-user".into(),
+                ..Default::default()
             }],
             ..Default::default()
         };

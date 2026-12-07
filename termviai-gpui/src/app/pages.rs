@@ -853,9 +853,9 @@ impl AppView {
                     || g.tabs.iter().any(|t| {
                         t.name.to_lowercase().contains(&query)
                             || t.layout.hosts().iter().any(|p| {
-                                p.host
-                                    .as_ref()
-                                    .is_some_and(|h| self.matches_host(h, &query, ""))
+                                p.host.as_ref().is_some_and(|h| {
+                                    self.matches_host(self.store.workspace_host(h), &query, "")
+                                })
                             })
                     })
             })
@@ -864,13 +864,20 @@ impl AppView {
             .workspaces
             .saved
             .iter()
-            .filter(|ws| ws.name.to_lowercase().contains(&query))
+            .filter(|ws| {
+                ws.name.to_lowercase().contains(&query)
+                    || ws
+                        .layout
+                        .hosts()
+                        .into_iter()
+                        .any(|h| self.matches_host(self.store.workspace_host(h), &query, ""))
+            })
             .collect();
         let recent: Vec<_> = self
             .workspaces
             .recent
             .iter()
-            .filter(|v| self.matches_host(&v.host, &query, ""))
+            .filter(|v| self.matches_host(self.store.workspace_host(&v.host), &query, ""))
             .collect();
         let (host_cards, host_count) = self.host_tiles(&query, "", columns, cx);
         let has_results =
@@ -986,7 +993,7 @@ impl AppView {
                     d.child(self.section_label("RECENT CONNECTIONS")).child(
                         Self::card_grid(columns).children(recent.into_iter().enumerate().map(
                             |(i, v)| {
-                                let host = v.host.clone();
+                                let host = self.store.workspace_host(&v.host).clone();
                                 let remove = v.clone();
                                 self.asset_card(("recent", i), IconName::SquareTerminal)
                                     .group("recent")
@@ -997,8 +1004,8 @@ impl AppView {
                                             .flex()
                                             .flex_col()
                                             .gap_1()
-                                            .child(div().truncate().child(v.host.label.clone()))
-                                            .child(self.mono(v.host.endpoint()).truncate()),
+                                            .child(div().truncate().child(host.label.clone()))
+                                            .child(self.mono(host.endpoint()).truncate()),
                                     )
                                     .child(
                                         self.close(("remove-recent", i))
@@ -1211,7 +1218,8 @@ impl AppView {
                                     )
                                     .min_w(px(74.))
                                     .on_click(cx.listener(
-                                        move |s, _, _, cx| {
+                                        move |s, _, w, cx| {
+                                            s.reload_host_store(w, cx);
                                             let r = if active {
                                                 forwarding::manager().lock().unwrap().stop(&id)
                                             } else {
@@ -1249,6 +1257,40 @@ impl AppView {
                                 .gap_3()
                                 .child(info)
                                 .child(controls)
+                                .when(v.state == forwarding::State::Attention, |d| {
+                                    let Some(host) = self.store.current_host(&v.rule.host).cloned()
+                                    else {
+                                        let rule = v.rule.clone();
+                                        return d.child(
+                                            self.action_button(
+                                                ("service-choose-host", i),
+                                                "Choose host",
+                                                IconName::Replace,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |s, _, w, cx| {
+                                                    s.open_form(
+                                                        FormKind::Forward(Some(rule.clone())),
+                                                        w,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        );
+                                    };
+                                    d.child(
+                                        self.action_button(
+                                            ("service-terminal", i),
+                                            "Open terminal",
+                                            IconName::SquareTerminal,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |s, _, w, cx| {
+                                                s.connect(Some(host.clone()), w, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .when(self.forward_detail.as_ref() == Some(&v.rule.id), |d| {
                                     d.child(
                                         div()

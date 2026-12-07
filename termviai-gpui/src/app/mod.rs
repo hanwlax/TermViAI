@@ -31,7 +31,7 @@ use termviai_gpui::{
     layout::{Layout, QuadGrip, QuadSplit, Side},
     monitor,
     session::{self, PaneStatus, Session},
-    settings::{MonitorSort, MonitorViewMode, Settings},
+    settings::{LocalShell, MonitorSort, MonitorViewMode, Settings},
     tab_policy, tab_strip,
     theme::{Colors, Theme},
     workspaces::*,
@@ -155,6 +155,8 @@ impl Tab {
     }
 }
 pub struct Pane {
+    saved_host: bool,
+    config_changed: bool,
     host: Option<Host>,
     session: Arc<Session>,
     view: Entity<TerminalView>,
@@ -208,7 +210,6 @@ pub struct Form {
     key: String,
     identity: String,
     group: String,
-    chain_open: bool,
     chain: Vec<String>,
     legacy_jump: String,
     chain_editor: Option<chaining::ChainEditor>,
@@ -218,6 +219,7 @@ pub struct Form {
     selected: Vec<Host>,
     error: String,
     theme: Theme,
+    local_shell: LocalShell,
     confirm: bool,
     bell: bool,
     npu_monitor_enabled: bool,
@@ -290,6 +292,7 @@ impl Render for ResizeDrag {
 }
 
 pub struct AppView {
+    host_file_stamp: Option<(std::time::SystemTime, u64)>,
     store: HostStore,
     known_hosts: Result<BTreeMap<String, String>, String>,
     workspaces: WorkspaceStore,
@@ -334,7 +337,6 @@ pub struct AppView {
     monitor_terminal_ratio: f32,
     monitor_search: Entity<InputState>,
     monitor_group: Option<String>,
-    copied_hint: Option<(String, Instant)>,
     monitor_detail: Option<(usize, Option<u32>, Option<u32>)>,
     monitor_reason: Option<usize>,
     monitor_technical: bool,
@@ -406,6 +408,7 @@ impl AppView {
     }
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut errors = vec![];
+        let host_file_stamp = Self::host_file_stamp();
         let store = HostStore::load().unwrap_or_else(|e| {
             errors.push(format!("{e:#}"));
             HostStore::default()
@@ -467,18 +470,19 @@ impl AppView {
             })
             .unwrap_or(true)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                if this.update(cx, |s, cx| s.tick(cx)).is_err() {
+                if this.update_in(cx, |s, w, cx| s.tick(w, cx)).is_err() {
                     break;
                 }
             }
         })
         .detach();
         Self {
+            host_file_stamp,
             store,
             known_hosts: Ok(BTreeMap::new()),
             workspaces,
@@ -523,7 +527,6 @@ impl AppView {
             monitor_terminal_ratio: 0.44,
             monitor_search,
             monitor_group: None,
-            copied_hint: None,
             monitor_detail: None,
             monitor_reason: None,
             monitor_technical: false,

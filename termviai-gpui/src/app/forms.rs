@@ -5,6 +5,81 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     radio::Radio,
 };
+fn picker_offers_host(
+    kind: &FormKind,
+    store: &HostStore,
+    monitor: &monitor::Monitor,
+    host: &Host,
+) -> bool {
+    match kind {
+        FormKind::Existing(target) => store.host_group_id(host) != target,
+        FormKind::Monitor => monitor.can_select(host, None),
+        FormKind::MonitorReplace(old) => monitor.can_select(host, Some(old)),
+        _ => false,
+    }
+}
+
+fn picker_hosts<'a>(
+    kind: &FormKind,
+    store: &'a HostStore,
+    monitor: &monitor::Monitor,
+    query: &str,
+) -> (Vec<(String, &'a Host)>, Vec<&'a Host>) {
+    let query = query.trim().to_lowercase();
+    let mut available = Vec::new();
+    let mut monitored = Vec::new();
+    for host in &store.hosts {
+        let path = store.group_path(store.host_group_id(host));
+        if !format!("{} {} {} {path}", host.label, host.address, host.username)
+            .to_lowercase()
+            .contains(&query)
+        {
+            continue;
+        }
+        if picker_offers_host(kind, store, monitor, host) {
+            available.push((path, host));
+        } else if !matches!(kind, FormKind::Existing(_)) {
+            monitored.push(host);
+        }
+    }
+    // The empty path sorts first. Use the original path to break ties between case variants.
+    available.sort_by_cached_key(|(path, h)| {
+        (
+            path.to_lowercase(),
+            path.clone(),
+            h.label.to_lowercase(),
+            &h.label,
+        )
+    });
+    (available, monitored)
+}
+
+fn picker_endpoint(host: &Host) -> String {
+    if host.username.is_empty() {
+        host.endpoint()
+    } else {
+        format!("{}@{}", host.username, host.endpoint())
+    }
+}
+
+fn forward_host_detail(host: &Host, store: &HostStore) -> String {
+    let path = store.group_path(store.host_group_id(host));
+    if path.is_empty() {
+        host.endpoint()
+    } else {
+        format!("{} · {path}", host.endpoint())
+    }
+}
+
+impl Form {
+    fn picker_selection_index(&self, host: &Host) -> Option<usize> {
+        self.selected.iter().position(|picked| match self.kind {
+            FormKind::Existing(_) => picked == host,
+            _ => monitor::same_host(picked, host),
+        })
+    }
+}
+
 impl AppView {
     fn validate_form_fields(&self, f: &Form, cx: &Context<Self>) -> BTreeMap<&'static str, String> {
         let mut errors = BTreeMap::new();
@@ -59,43 +134,18 @@ impl AppView {
         }
         errors
     }
-    fn monitor_host_picker(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
-        let replacing = match &f.kind {
-            FormKind::MonitorReplace(h) => Some(h),
-            _ => None,
-        };
-        let query = self.input(f, "search", cx).to_lowercase();
-        let matches = |h: &&Host| {
-            format!(
-                "{} {} {} {}",
-                h.label,
-                h.address,
-                h.username,
-                self.store.group_path(&h.group_id)
-            )
-            .to_lowercase()
-            .contains(&query)
-        };
-        let all_available: Vec<_> = self
-            .store
-            .hosts
-            .iter()
-            .filter(|h| self.monitor.can_select(h, replacing))
-            .collect();
-        let mut available: Vec<_> = all_available.iter().copied().filter(matches).collect();
-        available.sort_by_key(|h| (self.store.group_path(&h.group_id), h.label.clone()));
-        let added: Vec<_> = self
-            .store
-            .hosts
-            .iter()
-            .filter(|h| !self.monitor.can_select(h, replacing))
-            .filter(matches)
-            .collect();
+    fn grouped_host_picker(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
+        let existing = matches!(f.kind, FormKind::Existing(_));
+        let replacing = matches!(f.kind, FormKind::MonitorReplace(_));
+        let query = self.input(f, "search", cx);
+        let (available, added) = picker_hosts(&f.kind, &self.store, &self.monitor, &query);
         let mut body = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.muted(if replacing.is_some() {
+            .child(self.muted(if existing {
+                "Ungrouped hosts appear first. Selecting a host from another group moves it here."
+            } else if replacing {
                 "Replace this monitor's saved host reference."
             } else {
                 "Choose from hosts not yet in Monitor."
@@ -106,7 +156,7 @@ impl AppView {
                 self.empty_state(
                     IconName::SquareTerminal,
                     "No saved hosts yet",
-                    "Add an SSH host in Hosts, then return here to monitor it.",
+                    "Add an SSH host in Hosts to get started.",
                 )
                 .child(
                     self.action_button("picker-create-host", "Add host", IconName::Plus)
@@ -117,17 +167,21 @@ impl AppView {
                 ),
             );
         } else if available.is_empty() {
-            body = body.child(if query.is_empty() && all_available.is_empty() {
+            body = body.child(if query.trim().is_empty() {
                 self.empty_state(
                     IconName::CircleCheck,
-                    "All hosts are already monitored",
+                    if existing {
+                        "All hosts are already in this group"
+                    } else {
+                        "All hosts are already monitored"
+                    },
                     "Newly saved hosts will appear here.",
                 )
             } else {
                 self.empty_state(
                     IconName::Search,
                     "No available hosts match",
-                    "Try a host name, address or group.",
+                    "Try a host name, address, username or group.",
                 )
                 .child(
                     self.button("picker-clear-search", "Clear search")
@@ -144,31 +198,37 @@ impl AppView {
                 )
             });
         }
-        let mut group: Option<String> = None;
-        for (i, h) in available.into_iter().enumerate() {
-            let path = self.store.group_path(&h.group_id);
+        let mut group = None;
+        for (i, (path, h)) in available.into_iter().enumerate() {
             if group.as_ref() != Some(&path) {
-                body = body.child(
-                    self.muted(if path.is_empty() {
-                        "All Hosts".to_owned()
-                    } else {
-                        path.clone()
-                    })
-                    .mt_3(),
-                );
+                let heading = if path.is_empty() {
+                    "UNGROUPED".into()
+                } else {
+                    path.to_uppercase()
+                };
+                body = body.child(self.section_label(heading).mt_3());
                 group = Some(path);
             }
             let host = h.clone();
-            let selected = f.selected.iter().any(|p| monitor::same_host(p, h));
+            let selected = f.picker_selection_index(h).is_some();
             body = body.child(
                 div()
-                    .id(("monitor-host-choice", i))
+                    .id(("grouped-host-choice", i))
                     .flex()
                     .items_center()
                     .gap_3()
                     .p_3()
                     .rounded_md()
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .focus(|d| d.border_color(self.c(self.col().accent)))
+                    .border_1()
+                    .border_color(self.c(if selected {
+                        self.col().accent
+                    } else {
+                        self.col().line
+                    }))
                     .bg(self.c(if selected {
                         self.col().soft
                     } else {
@@ -180,7 +240,11 @@ impl AppView {
                             .size(px(16.))
                             .border_1()
                             .rounded_sm()
-                            .border_color(self.c(self.col().muted))
+                            .border_color(self.c(if selected {
+                                self.col().accent
+                            } else {
+                                self.col().muted
+                            }))
                             .flex_shrink_0()
                             .when(selected, |d| {
                                 d.child(
@@ -195,15 +259,13 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .child(h.label.clone())
-                            .child(self.mono(format!("{}@{}", h.username, h.endpoint()))),
+                            .child(self.mono(picker_endpoint(h))),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let Some(f) = s.drawer.as_ref() else { return };
-                        let old = match &f.kind {
-                            FormKind::MonitorReplace(h) => Some(h),
-                            _ => None,
-                        };
-                        if !s.monitor.can_select(&host, old) {
+                        if !s.store.hosts.contains(&host)
+                            || !picker_offers_host(&f.kind, &s.store, &s.monitor, &host)
+                        {
                             return;
                         }
                         s.edit_form(
@@ -211,9 +273,7 @@ impl AppView {
                             |f| {
                                 if matches!(f.kind, FormKind::MonitorReplace(_)) {
                                     f.selected = vec![host.clone()];
-                                } else if let Some(i) =
-                                    f.selected.iter().position(|h| monitor::same_host(h, &host))
-                                {
+                                } else if let Some(i) = f.picker_selection_index(&host) {
                                     f.selected.remove(i);
                                 } else {
                                     f.selected.push(host.clone());
@@ -266,13 +326,13 @@ impl AppView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(self.muted(h.label.clone()))
-                                .child(self.mono(h.endpoint())),
+                                .child(self.mono(picker_endpoint(h))),
                         )
                         .child(self.muted("Added"))
                 }));
             }
         }
-        if replacing.is_some() {
+        if replacing {
             body = body.child(self.muted("Changes only this monitor's host reference. Saved hosts and terminal sessions stay unchanged.").mt_3());
         }
         body.into_any_element()
@@ -288,7 +348,6 @@ impl AppView {
             key: String::new(),
             identity: String::new(),
             group: self.group.clone(),
-            chain_open: false,
             chain: Vec::new(),
             legacy_jump: String::new(),
             chain_editor: None,
@@ -298,6 +357,7 @@ impl AppView {
             selected: vec![],
             error: String::new(),
             theme: self.theme,
+            local_shell: self.settings.local_shell,
             confirm: self.settings.confirm_close(),
             bell: self.settings.bell(),
             npu_monitor_enabled: self.settings.npu_monitor_enabled,
@@ -468,7 +528,12 @@ impl AppView {
             FormKind::Forward(original) => {
                 let r = original.clone();
                 if let Some(r) = &r {
-                    f.selected = vec![r.host.clone()];
+                    f.selected = self
+                        .store
+                        .current_host(&r.host)
+                        .cloned()
+                        .into_iter()
+                        .collect();
                     f.network = r.network;
                     f.retry = r.retry;
                 }
@@ -773,18 +838,17 @@ impl AppView {
             }
             Authentication::Key => {
                 body = body.child(self.field(f, "key_user", "Username")).child(
-                    div().flex().gap_2().children(
-                        [(false, "Key path"), (true, "Keychain")].into_iter().map(
-                            |(keychain, label)| {
-                                self.button(label, label)
-                                    .when(f.keychain == keychain, |d| {
-                                        d.text_color(self.c(self.col().accent))
-                                    })
+                    self.segments().children(
+                        [(false, "Key path"), (true, "Keychain")]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (keychain, label))| {
+                                self.segment(("key-source", i), label, f.keychain == keychain)
+                                    .flex_1()
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.edit_form(pane, |f| f.keychain = keychain, cx)
                                     }))
-                            },
-                        ),
+                            }),
                     ),
                 );
                 if f.keychain {
@@ -1037,6 +1101,38 @@ impl AppView {
                     }));
                 let terminal = self
                     .settings_section("Terminal")
+                    .when(cfg!(windows), |section| {
+                        section.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child("Default local shell")
+                                .child(
+                                    self.segments().children(
+                                        [
+                                            LocalShell::PowerShell5,
+                                            LocalShell::PowerShell7,
+                                            LocalShell::Cmd,
+                                        ]
+                                        .into_iter()
+                                        .map(|shell| {
+                                            self.segment(
+                                                shell.label(),
+                                                shell.label(),
+                                                f.local_shell == shell,
+                                            )
+                                            .flex_1()
+                                            .on_click(
+                                                cx.listener(move |s, _, _, cx| {
+                                                    s.edit_form(None, |f| f.local_shell = shell, cx)
+                                                }),
+                                            )
+                                        }),
+                                    ),
+                                ),
+                        )
+                    })
                     .child(self.setting_number(f, "size", "Font size (pt)", cx))
                     .child(self.setting_toggle(
                         "Confirm before closing terminals",
@@ -1114,50 +1210,49 @@ impl AppView {
                     .child(sections)
                     .child(shortcuts);
             }
-            FormKind::Monitor | FormKind::MonitorReplace(_) => {
-                body = body.child(self.monitor_host_picker(f, cx));
+            FormKind::Existing(_) | FormKind::Monitor | FormKind::MonitorReplace(_) => {
+                body = body.child(self.grouped_host_picker(f, cx));
             }
-            FormKind::Existing(_) | FormKind::Forward(_) => {
-                if matches!(f.kind, FormKind::Forward(_)) {
-                    body = body
-                        .child(self.field(f, "label", "Service name"))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_3()
-                                .child(div().flex_1().child(self.field(f, "remote", "Remote port")))
-                                .child(div().flex_1().child(self.field(f, "local", "Local port"))),
-                        )
-                        .child(self.muted(format!(
+            FormKind::Forward(_) => {
+                body = body
+                    .child(self.field(f, "label", "Service name"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(div().flex_1().child(self.field(f, "remote", "Remote port")))
+                            .child(div().flex_1().child(self.field(f, "local", "Local port"))),
+                    )
+                    .child(self.muted(format!(
                                 "{}:{} → This computer · 127.0.0.1:{}",
                                 f.selected
                                     .first()
+                                    .and_then(|h| self.store.current_host(h))
                                     .map(|h| h.label.as_str())
                                     .unwrap_or("Remote host"),
                                 self.input(f, "remote", cx),
                                 self.input(f, "local", cx)
                             )));
-                    for (which, label, value) in [
-                        (0, "Allow network access to remote port", f.network),
-                        (1, "Automatically reconnect", f.retry),
-                    ] {
-                        body = body.child(
-                            self.choice(label, label, if value { "On" } else { "Off" }, value)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.edit_form(
-                                        None,
-                                        |f| {
-                                            if which == 0 {
-                                                f.network = !f.network
-                                            } else {
-                                                f.retry = !f.retry
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        );
-                    }
+                for (which, label, value) in [
+                    (0, "Allow network access to remote port", f.network),
+                    (1, "Automatically reconnect", f.retry),
+                ] {
+                    body = body.child(
+                        self.choice(label, label, if value { "On" } else { "Off" }, value)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.edit_form(
+                                    None,
+                                    |f| {
+                                        if which == 0 {
+                                            f.network = !f.network
+                                        } else {
+                                            f.retry = !f.retry
+                                        }
+                                    },
+                                    cx,
+                                )
+                            })),
+                    );
                 }
                 body = body.child(self.field(f, "search", "Choose saved hosts"));
                 let query = self.input(f, "search", cx).to_lowercase();
@@ -1173,15 +1268,14 @@ impl AppView {
                         .enumerate()
                         .map(|(i, h)| {
                             let host = h.clone();
-                            let selected = f.selected.contains(h);
+                            let selected = f
+                                .selected
+                                .iter()
+                                .any(|snapshot| self.store.current_host(snapshot) == Some(h));
                             self.choice(
                                 &format!("select-host-{i}"),
                                 &h.label,
-                                &format!(
-                                    "{} · {}",
-                                    h.endpoint(),
-                                    self.store.group_path(&h.group_id)
-                                ),
+                                &forward_host_detail(h, &self.store),
                                 selected,
                             )
                             .on_click(cx.listener(
@@ -1189,15 +1283,7 @@ impl AppView {
                                     s.edit_form(
                                         None,
                                         |f| {
-                                            if matches!(f.kind, FormKind::Forward(_)) {
-                                                f.selected = vec![host.clone()];
-                                            } else if let Some(i) =
-                                                f.selected.iter().position(|h| h == &host)
-                                            {
-                                                f.selected.remove(i);
-                                            } else {
-                                                f.selected.push(host.clone());
-                                            }
+                                            f.selected = vec![host.clone()];
                                         },
                                         cx,
                                     )
@@ -1525,6 +1611,7 @@ impl AppView {
                 .tool_page("drawer-scroll", header, body)
                 .into_any_element();
         }
+        let group_title;
         let title = match &f.kind {
             FormKind::Host(_) if f.chain_editor.as_ref().is_some_and(|e| e.picks.is_some()) => {
                 "Add a Host"
@@ -1541,24 +1628,29 @@ impl AppView {
             FormKind::RenameWorkspace(_) => "Rename Workspace",
             FormKind::Settings => "Settings",
             FormKind::Rename(_) => "Rename Tab",
-            FormKind::Existing(_) => "Add Existing Hosts",
+            FormKind::Existing(id) => {
+                group_title = self.store.group(id).map(|g| format!("Add to {}", g.name));
+                group_title.as_deref().unwrap_or("Add Existing Hosts")
+            }
             FormKind::Monitor => "Add to Monitor",
             FormKind::MonitorReplace(_) => "Choose current host",
             FormKind::Forward(Some(_)) => "Edit Service",
             FormKind::Forward(None) => "Add Service",
             _ => "Authentication",
         };
-        let monitor_form = matches!(f.kind, FormKind::Monitor | FormKind::MonitorReplace(_));
-        let replacement = match &f.kind {
-            FormKind::MonitorReplace(h) => Some(h),
-            _ => None,
-        };
+        let host_picker = matches!(
+            f.kind,
+            FormKind::Existing(_) | FormKind::Monitor | FormKind::MonitorReplace(_)
+        );
         let selected_count = f
             .selected
             .iter()
-            .filter(|h| self.monitor.can_select(h, replacement) && self.store.hosts.contains(h))
+            .filter(|h| {
+                self.store.hosts.contains(h)
+                    && picker_offers_host(&f.kind, &self.store, &self.monitor, h)
+            })
             .count();
-        let save_enabled = (!monitor_form || selected_count > 0)
+        let save_enabled = (!host_picker || selected_count > 0)
             && !f
                 .chain_editor
                 .as_ref()
@@ -1567,9 +1659,9 @@ impl AppView {
         let save_label = if let Some(picks) = f.chain_editor.as_ref().and_then(|e| e.picks.as_ref())
         {
             format!("Add {}", picks.len())
-        } else if replacement.is_some() {
+        } else if matches!(f.kind, FormKind::MonitorReplace(_)) {
             "Use host".to_owned()
-        } else if monitor_form {
+        } else if host_picker {
             format!(
                 "Add {selected_count} {}",
                 if selected_count == 1 { "host" } else { "hosts" }
@@ -1609,7 +1701,10 @@ impl AppView {
                         div()
                             .text_size(px(22.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(title.to_owned()),
                     )
                     .child(
                         self.close("close-drawer")
@@ -1657,7 +1752,7 @@ impl AppView {
                                 })),
                         )
                     })
-                    .when(monitor_form, |d| {
+                    .when(host_picker, |d| {
                         d.child(self.muted(format!("{selected_count} selected")))
                     })
                     .child(div().flex_1())
@@ -1727,6 +1822,13 @@ impl AppView {
             return;
         }
         let Some(f) = self.drawer.clone() else { return };
+        if matches!(
+            f.kind,
+            FormKind::Existing(_) | FormKind::Monitor | FormKind::MonitorReplace(_)
+        ) && f.selected.is_empty()
+        {
+            return;
+        }
         let errors = self.validate_form_fields(&f, cx);
         if let Some(form) = &mut self.drawer {
             form.field_errors = errors.clone();
@@ -1789,7 +1891,7 @@ impl AppView {
                     let group_text = self.input(&f, "group", cx);
                     let selected =
                         !f.group.is_empty() && self.store.group_path(&f.group) == group_text;
-                    let result = self.change_store(|s| {
+                    let result = self.change_store(w, cx, |s| {
                         if selected {
                             ensure!(
                                 s.group(&f.group).is_some(),
@@ -1835,7 +1937,7 @@ impl AppView {
                 FormKind::Key(original) => {
                     let label = self.input(&f, "label", cx);
                     let path = self.input(&f, "path", cx);
-                    self.change_store(|s| s.save_key(original.as_ref(), &label, &path))?;
+                    self.change_store(w, cx, |s| s.save_key(original.as_ref(), &label, &path))?;
                 }
                 FormKind::Identity(original) => {
                     let label = self.input(&f, "label", cx);
@@ -1855,6 +1957,9 @@ impl AppView {
                     });
                     i.label = label;
                     i.username = username;
+                    if !password.is_empty() {
+                        i.credential_revision = i.credential_revision.wrapping_add(1);
+                    }
                     // Persistent identity updates share their established credential reference.
                     let old = if !password.is_empty() {
                         wezterm_ssh::credentials::load(&i.id)?
@@ -1864,7 +1969,7 @@ impl AppView {
                     if !password.is_empty() {
                         wezterm_ssh::credentials::save(&i.id, &password, true)?;
                     }
-                    let result = self.change_store(|s| {
+                    let result = self.change_store(w, cx, |s| {
                         if let Some(old) = original {
                             let n = s
                                 .identities
@@ -1888,7 +1993,7 @@ impl AppView {
                 }
                 FormKind::Group(parent) => {
                     let name = self.input(&f, "label", cx);
-                    self.change_store(|s| s.add_group(&name, parent).map(|_| ()))?;
+                    self.change_store(w, cx, |s| s.add_group(&name, parent).map(|_| ()))?;
                 }
                 FormKind::RenameWorkspace(entry) => {
                     let name = self.input(&f, "label", cx);
@@ -1926,7 +2031,7 @@ impl AppView {
                         !group.is_empty(),
                         "Choose a group before adding existing hosts"
                     );
-                    self.change_store(|s| s.move_hosts_to_group(&f.selected, group))?;
+                    self.change_store(w, cx, |s| s.move_hosts_to_group(&f.selected, group))?;
                 }
                 FormKind::Settings => {
                     let mut s = self.settings.clone();
@@ -1941,6 +2046,7 @@ impl AppView {
                             .context("Enter a keepalive interval")?,
                     );
                     s.theme = f.theme;
+                    s.local_shell = f.local_shell;
                     s.confirm_close_tabs = Some(f.confirm);
                     s.audible_bell = Some(f.bell);
                     s.npu_monitor_enabled = f.npu_monitor_enabled;
@@ -1983,14 +2089,17 @@ impl AppView {
                     }
                 }
                 FormKind::Monitor => {
+                    self.reload_host_store(w, cx);
                     ensure!(!f.selected.is_empty(), "Choose at least one host");
-                    ensure!(
-                        f.selected.iter().all(|h| self.store.hosts.contains(h)),
-                        "A host changed; reopen the host picker"
-                    );
+                    let selected = f
+                        .selected
+                        .iter()
+                        .map(|h| self.store.current_host(h).cloned())
+                        .collect::<Option<Vec<_>>>()
+                        .context("A selected host was removed. Choose a current host.")?;
                     let old_len = self.monitor.entries.len();
-                    for h in &f.selected {
-                        self.monitor.add(h.clone());
+                    for host in selected {
+                        self.monitor.add(host);
                     }
                     if let Err(e) = self.monitor.save() {
                         self.monitor.entries.truncate(old_len);
@@ -1998,17 +2107,23 @@ impl AppView {
                     }
                 }
                 FormKind::MonitorReplace(original) => {
-                    let host = f.selected.first().context("Choose a host")?;
-                    ensure!(
-                        self.store.hosts.contains(host),
-                        "The host changed; reopen the host picker"
-                    );
+                    self.reload_host_store(w, cx);
+                    let host = f
+                        .selected
+                        .first()
+                        .and_then(|h| self.store.current_host(h))
+                        .context("Choose a current host")?;
                     self.monitor.replace_host(original, host.clone())?;
                     self.monitor_reason = None;
                     self.monitor_technical = false;
                 }
                 FormKind::Forward(old) => {
-                    let host = f.selected.first().cloned().context("Choose a host")?;
+                    let host = f
+                        .selected
+                        .first()
+                        .and_then(|h| self.store.current_host(h))
+                        .cloned()
+                        .context("Choose a current host")?;
                     let mut r = old
                         .clone()
                         .unwrap_or_else(|| forwarding::Rule::new(host.clone()));
@@ -2040,5 +2155,71 @@ impl AppView {
         }
         let _ = w;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod host_picker_tests {
+    use super::{
+        FormKind, Host, HostStore, forward_host_detail, monitor, picker_endpoint, picker_hosts,
+    };
+
+    #[test]
+    fn existing_picker_excludes_target_and_searches_sorted_source_groups() {
+        let mut store = HostStore::default();
+        let target = store.add_group("HiDevLab", "").unwrap();
+        let cloud = store.add_group("HW Cloud", "").unwrap();
+        let nested = store.add_group("West", &cloud).unwrap();
+        let blue = store.add_group("blue-c-4", "").unwrap();
+        for (name, group, endpoint) in [
+            ("zeta", blue.as_str(), "192.0.2.4"),
+            ("hidden", target.as_str(), "192.0.2.5"),
+            ("worker", nested.as_str(), "ops@[2001:db8::1]:2222"),
+            ("Zulu", "", "172.30.250.2"),
+            ("alpha", blue.as_str(), "192.0.2.6"),
+        ] {
+            let mut host = Host::quick_connect(endpoint).unwrap();
+            host.label = name.into();
+            host.group_id = group.into();
+            store.hosts.push(host);
+        }
+        let mut monitor = monitor::Monitor::default();
+        monitor.add(store.hosts[3].clone());
+        let kind = FormKind::Existing(target.clone());
+        for (query, expected) in [
+            ("", vec!["Zulu", "alpha", "zeta", "worker"]),
+            ("OPS", vec!["worker"]),
+            ("cloud / west", vec!["worker"]),
+            ("172.30", vec!["Zulu"]),
+            ("ZETA", vec!["zeta"]),
+            ("HiDevLab", vec![]),
+        ] {
+            let (choices, hidden) = picker_hosts(&kind, &store, &monitor, query);
+            assert!(hidden.is_empty());
+            assert_eq!(
+                choices
+                    .iter()
+                    .map(|(_, h)| h.label.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        let plain = &store.hosts[3];
+        let worker = &store.hosts[2];
+        assert_eq!(picker_endpoint(plain), "172.30.250.2:22");
+        assert_eq!(picker_endpoint(worker), "ops@[2001:db8::1]:2222");
+        assert_eq!(forward_host_detail(plain, &store), plain.endpoint());
+        assert_eq!(
+            forward_host_detail(worker, &store),
+            "[2001:db8::1]:2222 · HW Cloud / West"
+        );
+        let (choices, added) = picker_hosts(&FormKind::Monitor, &store, &monitor, "");
+        assert_eq!(added, vec![plain]);
+        assert!(choices.iter().any(|(_, h)| h.label == "hidden"));
+        let picks = [plain.clone(), worker.clone()];
+        store.move_hosts_to_group(&picks, &target).unwrap();
+        let (remaining, _) = picker_hosts(&kind, &store, &monitor, "");
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|(path, _)| path == "blue-c-4"));
     }
 }
