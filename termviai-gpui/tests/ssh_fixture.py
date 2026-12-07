@@ -20,7 +20,20 @@ class Server(paramiko.ServerInterface):
   ok=(u,p) in [('identity-user','identity-good'),('manual-user','manual-good')]
   log.write(json.dumps({'method':'password','username':u,'accepted':ok})+'\n')
   return paramiko.AUTH_SUCCESSFUL if ok else paramiko.AUTH_FAILED
- def check_channel_request(self,k,i):return paramiko.OPEN_SUCCEEDED if k=='session' else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+ def __init__(self):
+  self.silent=threading.Event()
+  self.forward_attempts=0
+  self.forward_channels=set()
+ def check_channel_direct_tcpip_request(self, channel_id, origin, destination):
+  if destination!=('127.0.0.1',22372):return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+  self.forward_attempts+=1
+  time.sleep(.15)
+  if self.forward_attempts==1:return paramiko.OPEN_FAILED_CONNECT_FAILED
+  self.forward_channels.add(channel_id)
+  return paramiko.OPEN_SUCCEEDED
+ def check_channel_request(self,k,i):
+  if self.silent.is_set():time.sleep(12)
+  return paramiko.OPEN_SUCCEEDED if k=='session' else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
  def check_channel_pty_request(self,*a):return True
  def check_channel_shell_request(self,c):
   def echo():
@@ -29,6 +42,7 @@ class Server(paramiko.ServerInterface):
     while True:
      data=c.recv(4096)
      if not data: break
+     if b'fixture-silent' in data:self.silent.set()
      if b'fixture-drop' in data: c.get_transport().close(); break
      if b'fixture-exit' in data: c.send_exit_status(0); break
      c.send(data.replace(b'\r', b'\r\n'))
@@ -43,8 +57,17 @@ print('Synthetic SSH fixture ready on 127.0.0.1:22371',flush=True)
 def handle(sock):
  t=paramiko.Transport(sock);t.add_server_key(host)
  try:
-  t.start_server(server=Server())
-  while t.is_active():time.sleep(.1)
+  server=Server()
+  t.start_server(server=server)
+  channels=[]
+  while t.is_active():
+   channel=t.accept(.1)
+   channels=[c for c in channels if not c.closed]
+   if channel is None:continue
+   channels.append(channel)
+   if channel.get_id() in server.forward_channels:
+    server.forward_channels.remove(channel.get_id())
+    threading.Thread(target=handle,args=(channel,),daemon=True).start()
  except Exception as e:pass
  finally:t.close()
 while True:

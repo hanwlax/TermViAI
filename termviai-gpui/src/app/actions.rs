@@ -24,7 +24,7 @@ impl AppView {
                     h,
                     &query,
                     if self.page == Page::NewTab {
-                        ""
+                        &self.new_tab_group
                     } else {
                         &self.group
                     },
@@ -85,6 +85,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.host_selection.retain(&store.hosts);
+        for selected in [&mut self.group, &mut self.new_tab_group] {
+            if !selected.is_empty() && store.group(selected).is_none() {
+                selected.clear();
+            }
+        }
         let before = std::mem::replace(&mut self.store, store);
         let mut retry = Vec::new();
         for (&id, pane) in &mut self.panes {

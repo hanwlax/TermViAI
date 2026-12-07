@@ -131,6 +131,7 @@ impl Control {
     }
 
     pub fn wait_for_hop_retry(&self, error: String) -> anyhow::Result<()> {
+        self.log(error.clone());
         {
             let mut view = self.view.lock().unwrap();
             view.phase = Phase::Failed;

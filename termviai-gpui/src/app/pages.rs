@@ -9,7 +9,7 @@ impl AppView {
         &self,
         query: &str,
         group: &str,
-        columns: u16,
+        available: f32,
         cx: &mut Context<Self>,
     ) -> (Div, usize) {
         let hosts: Vec<_> = self
@@ -25,98 +25,97 @@ impl AppView {
             .filter(|p| p.session.online())
             .filter_map(|p| p.host.as_ref().map(Host::chain_key))
             .collect();
-        let grid =
-            Self::card_grid(columns).children(hosts.into_iter().enumerate().map(|(i, h)| {
-                let connect = h.clone();
-                let context_host = h.clone();
-                let menu = h.clone();
-                let selected = self.host_selection.contains(h);
-                let connected = online.contains(&h.chain_key());
-                let auth = if !h.chain.is_empty() || !h.jump_host.is_empty() {
-                    Some("Jump")
-                } else {
-                    h.authentication.map(|auth| match auth {
-                        Authentication::Password => "Password",
-                        Authentication::Key => "SSH Key",
-                        Authentication::Identity => "Identity",
-                    })
-                };
-                self.asset_card(("host", i), IconName::SquareTerminal)
-                    .group("host-card")
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            s.menu = Some((MenuKind::Host(context_host.clone()), e.position));
-                            cx.notify();
-                        }),
-                    )
-                    .when(selected, |d| {
-                        d.bg(self.c(self.col().soft))
-                            .border_color(self.c(self.col().accent))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(h.label.clone()),
-                                    )
-                                    .when(connected, |d| {
-                                        d.child(self.status_dot(self.col().green))
-                                    }),
-                            )
-                            .child(
-                                self.mono(if h.username.is_empty() {
-                                    h.address.clone()
-                                } else {
-                                    format!("{}@{}", h.username, h.address)
-                                })
-                                .truncate(),
-                            ),
-                    )
-                    .when_some(auth, |d, auth| d.child(self.badge(auth)))
-                    .when(selected, |d| {
-                        d.child(
-                            Icon::new(IconName::CircleCheck)
-                                .size(px(16.))
-                                .text_color(self.c(self.col().accent)),
+        let columns = Self::card_columns(available, ASSET_CARD_MIN_WIDTH);
+        let cards = hosts.into_iter().enumerate().map(|(i, h)| {
+            let connect = h.clone();
+            let context_host = h.clone();
+            let menu = h.clone();
+            let selected = self.host_selection.contains(h);
+            let connected = online.contains(&h.chain_key());
+            let auth = if !h.chain.is_empty() || !h.jump_host.is_empty() {
+                Some("Jump")
+            } else {
+                h.authentication.map(|auth| match auth {
+                    Authentication::Password => "Password",
+                    Authentication::Key => "SSH Key",
+                    Authentication::Identity => "Identity",
+                })
+            };
+            self.asset_card(("host", i), IconName::SquareTerminal)
+                .group("host-card")
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        s.menu = Some((MenuKind::Host(context_host.clone()), e.position));
+                        cx.notify();
+                    }),
+                )
+                .when(selected, |d| {
+                    d.bg(self.c(self.col().soft))
+                        .border_color(self.c(self.col().accent))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(h.label.clone()),
+                                )
+                                .when(connected, |d| d.child(self.status_dot(self.col().green))),
                         )
-                    })
-                    .child(
-                        self.icon(("host-menu", i), IconName::Ellipsis)
-                            .opacity(0.55)
-                            .group_hover("host-card", |d| d.opacity(1.))
-                            .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                s.menu = Some((MenuKind::Host(menu.clone()), e.position()));
-                                cx.notify();
-                            })),
+                        .child(
+                            self.mono(if h.username.is_empty() {
+                                h.address.clone()
+                            } else {
+                                format!("{}@{}", h.username, h.address)
+                            })
+                            .truncate(),
+                        ),
+                )
+                .when_some(auth, |d, auth| d.child(self.badge(auth)))
+                .when(selected, |d| {
+                    d.child(
+                        Icon::new(IconName::CircleCheck)
+                            .size(px(16.))
+                            .text_color(self.c(self.col().accent)),
                     )
-                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
-                        if event.modifiers().control {
-                            s.host_selection.toggle(connect.clone());
-                            s.focus.focus(w);
+                })
+                .child(
+                    self.icon(("host-menu", i), IconName::Ellipsis)
+                        .opacity(0.55)
+                        .group_hover("host-card", |d| d.opacity(1.))
+                        .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            s.menu = Some((MenuKind::Host(menu.clone()), e.position()));
                             cx.notify();
-                        } else {
-                            s.host_selection.clear();
-                            s.connect(Some(connect.clone()), w, cx);
-                        }
-                    }))
-            }));
+                        })),
+                )
+                .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                    if event.modifiers().control {
+                        s.host_selection.toggle(connect.clone());
+                        s.focus.focus(w);
+                        cx.notify();
+                    } else {
+                        s.host_selection.clear();
+                        s.connect(Some(connect.clone()), w, cx);
+                    }
+                }))
+        });
+        let grid = Self::card_grid(available, columns).children(cards);
         (grid, host_count)
     }
 
@@ -237,9 +236,11 @@ impl AppView {
         (((available + CARD_GAP) / (minimum + CARD_GAP)).floor() as u16).max(1)
     }
 
-    pub(super) fn card_grid(columns: u16) -> Div {
+    pub(super) fn card_grid(available: f32, columns: u16) -> Div {
+        // Fractional tracks need a definite width during measurement inside the page scroller.
         div()
-            .w_full()
+            .w(px(available))
+            .flex_shrink_0()
             .grid()
             .grid_cols(columns)
             .gap(px(CARD_GAP))
@@ -375,9 +376,85 @@ impl AppView {
                     })),
             )
     }
+    fn select_host_group(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::NewTab {
+            self.new_tab_group = id.to_owned();
+            self.host_selection.clear();
+        } else {
+            self.group = id.to_owned();
+            self.clear_page_search(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn host_group_filters(&self, group: &str, management: bool, cx: &mut Context<Self>) -> Div {
+        let in_group = !group.is_empty();
+        let trail = self.store.group_trail(group);
+        let children = if in_group {
+            self.store.child_groups(group)
+        } else {
+            Vec::new()
+        };
+        let pills = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                self.button(
+                    "all-hosts-pill",
+                    format!("All ({})", self.store.hosts.len()),
+                )
+                .rounded_full()
+                .h(px(28.))
+                .when(!in_group, |d| {
+                    d.bg(self.c(self.col().soft))
+                        .border_color(self.c(self.col().accent))
+                })
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.select_host_group("", w, cx);
+                })),
+            )
+            .children(self.store.child_groups("").into_iter().map(|g| {
+                self.host_group_pill(
+                    g,
+                    management,
+                    trail.first().is_some_and(|root| root.id == g.id),
+                    cx,
+                )
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(pills.min_w_0().max_w_full())
+                    .when(management, |d| d.child(self.selection_actions(cx))),
+            )
+            .when(trail.len() > 1 || !children.is_empty(), |d| {
+                d.child(self.host_group_path(&trail, cx))
+            })
+            .when(!children.is_empty(), |d| {
+                d.child(
+                    div().flex().flex_wrap().items_center().gap_2().children(
+                        children
+                            .into_iter()
+                            .map(|g| self.host_group_pill(g, management, false, cx)),
+                    ),
+                )
+            })
+    }
+
     fn host_group_pill(
         &self,
         g: &HostGroup,
+        management: bool,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -398,7 +475,8 @@ impl AppView {
             .items_center()
             .gap_1()
             .pl_3()
-            .pr_1()
+            .when(management, |d| d.pr_1())
+            .when(!management, |d| d.pr_3())
             .rounded_full()
             .bg(self.c(self.col().card))
             .border_1()
@@ -415,24 +493,24 @@ impl AppView {
             })
             .child(div().min_w_0().truncate().child(g.name.clone()))
             .child(self.mono(format!("({count})")))
-            .child(
-                self.icon(
-                    SharedString::from(format!("group-menu-{id}")),
-                    IconName::Ellipsis,
+            .when(management, |d| {
+                d.child(
+                    self.icon(
+                        SharedString::from(format!("group-menu-{id}")),
+                        IconName::Ellipsis,
+                    )
+                    .size(px(20.))
+                    .opacity(0.)
+                    .group_hover("group-card", |d| d.opacity(1.))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        s.menu = Some((MenuKind::Group(menu.clone()), e.position()));
+                        cx.notify();
+                    })),
                 )
-                .size(px(20.))
-                .opacity(0.)
-                .group_hover("group-card", |d| d.opacity(1.))
-                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    s.menu = Some((MenuKind::Group(menu.clone()), e.position()));
-                    cx.notify();
-                })),
-            )
+            })
             .on_click(cx.listener(move |s, _, w, cx| {
-                s.clear_page_search(w, cx);
-                s.group = id.clone();
-                cx.notify();
+                s.select_host_group(&id, w, cx);
             }))
     }
 
@@ -448,9 +526,7 @@ impl AppView {
                 .hover(|d| d.bg(self.c(self.col().hover)))
                 .child("All Hosts")
                 .on_click(cx.listener(|s, _, w, cx| {
-                    s.clear_page_search(w, cx);
-                    s.group.clear();
-                    cx.notify();
+                    s.select_host_group("", w, cx);
                 })),
         );
         for g in trail {
@@ -472,9 +548,7 @@ impl AppView {
                         .hover(|d| d.bg(self.c(self.col().hover)))
                         .child(g.name.clone())
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            s.clear_page_search(w, cx);
-                            s.group = id.clone();
-                            cx.notify();
+                            s.select_host_group(&id, w, cx);
                         })),
                 );
         }
@@ -482,16 +556,9 @@ impl AppView {
     }
 
     pub(super) fn hosts_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let columns = Self::card_columns(self.tool_content_width(w), ASSET_CARD_MIN_WIDTH);
         let query = self.hosts_search.read(cx).value().trim().to_lowercase();
         let group = self.group.clone();
         let in_group = !group.is_empty();
-        let trail = self.store.group_trail(&group);
-        let children = if in_group {
-            self.store.child_groups(&group)
-        } else {
-            Vec::new()
-        };
         let add = self
             .add_button("hosts-add", "Add")
             .child(Icon::new(IconName::ChevronDown).size(px(13.)))
@@ -499,7 +566,8 @@ impl AppView {
                 s.menu = Some((MenuKind::AddHost(group.clone()), e.position()));
                 cx.notify();
             }));
-        let (host_cards, host_count) = self.host_tiles(&query, &self.group, columns, cx);
+        let (host_cards, host_count) =
+            self.host_tiles(&query, &self.group, self.tool_content_width(w), cx);
         let header = self.tool_header(w).child(
             div()
                 .w_full()
@@ -518,55 +586,9 @@ impl AppView {
                 )
                 .child(add),
         );
-        let pills = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                self.button(
-                    "all-hosts-pill",
-                    format!("All ({})", self.store.hosts.len()),
-                )
-                .rounded_full()
-                .h(px(28.))
-                .when(!in_group, |d| {
-                    d.bg(self.c(self.col().soft))
-                        .border_color(self.c(self.col().accent))
-                })
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.group.clear();
-                    s.clear_page_search(w, cx);
-                    cx.notify();
-                })),
-            )
-            .children(self.store.child_groups("").into_iter().map(|g| {
-                self.host_group_pill(g, trail.first().is_some_and(|root| root.id == g.id), cx)
-            }));
         let mut body = self
             .tool_content(w)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(pills.min_w_0().max_w_full())
-                    .child(self.selection_actions(cx)),
-            )
-            .when(trail.len() > 1 || !children.is_empty(), |d| {
-                d.child(self.host_group_path(&trail, cx))
-            })
-            .when(!children.is_empty(), |d| {
-                d.child(
-                    div().flex().flex_wrap().items_center().gap_2().children(
-                        children
-                            .into_iter()
-                            .map(|g| self.host_group_pill(g, false, cx)),
-                    ),
-                )
-            })
+            .child(self.host_group_filters(&self.group, true, cx))
             .when_some(
                 self.drawer
                     .as_ref()
@@ -617,78 +639,76 @@ impl AppView {
                 "Fingerprints appear here when you trust a host in a terminal.",
             )),
             Ok(pins) => {
-                let columns = Self::card_columns(self.tool_content_width(w), 384.);
-                body.child(
-                    Self::card_grid(columns).children(pins.iter().enumerate().map(
-                        |(i, (endpoint, pin))| {
-                            let endpoint = endpoint.clone();
-                            let pin = pin.clone();
-                            div()
-                                .id(("trusted-host", i))
-                                .group("known-host-card")
-                                .min_w_0()
-                                .px_4()
-                                .py_3()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .border_1()
-                                .rounded_md()
-                                .border_color(self.c(self.col().line))
-                                .bg(self.c(self.col().card))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Icon::new(IconName::CircleCheck)
-                                                .size(px(16.))
-                                                .text_color(self.c(self.col().green)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .font_family("JetBrains Mono")
-                                                .child(endpoint.clone()),
-                                        )
-                                        .child(
-                                            self.close(("forget-host", i))
-                                                .opacity(0.)
-                                                .group_hover("known-host-card", |d| d.opacity(1.))
-                                                .focusable()
-                                                .tab_stop(true)
-                                                .focus(|d| d.opacity(1.))
-                                                .tooltip(|_, cx| {
-                                                    cx.new(|_| {
-                                                        gpui_component::tooltip::Tooltip::new(
-                                                            "Remove trusted host",
-                                                        )
-                                                    })
-                                                    .into()
+                let available = self.tool_content_width(w);
+                let columns = Self::card_columns(available, 384.);
+                body.child(Self::card_grid(available, columns).children(
+                    pins.iter().enumerate().map(|(i, (endpoint, pin))| {
+                        let endpoint = endpoint.clone();
+                        let pin = pin.clone();
+                        div()
+                            .id(("trusted-host", i))
+                            .group("known-host-card")
+                            .min_w_0()
+                            .px_4()
+                            .py_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .border_1()
+                            .rounded_md()
+                            .border_color(self.c(self.col().line))
+                            .bg(self.c(self.col().card))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::CircleCheck)
+                                            .size(px(16.))
+                                            .text_color(self.c(self.col().green)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .font_family("JetBrains Mono")
+                                            .child(endpoint.clone()),
+                                    )
+                                    .child(
+                                        self.close(("forget-host", i))
+                                            .opacity(0.)
+                                            .group_hover("known-host-card", |d| d.opacity(1.))
+                                            .focusable()
+                                            .tab_stop(true)
+                                            .focus(|d| d.opacity(1.))
+                                            .tooltip(|_, cx| {
+                                                cx.new(|_| {
+                                                    gpui_component::tooltip::Tooltip::new(
+                                                        "Remove trusted host",
+                                                    )
                                                 })
-                                                .on_click(cx.listener({
-                                                    let pin = pin.clone();
-                                                    move |s, _, _, cx| {
-                                                        let result =
-                                                            wezterm_ssh::known_hosts::remove(
-                                                                &HostStore::known_hosts_path(),
-                                                                &endpoint,
-                                                                &pin,
-                                                            );
-                                                        s.reload_known_hosts();
-                                                        s.notify_error(result, cx);
-                                                    }
-                                                })),
-                                        ),
-                                )
-                                .child(self.mono(pin).text_size(px(12.)))
-                        },
-                    )),
-                )
+                                                .into()
+                                            })
+                                            .on_click(cx.listener({
+                                                let pin = pin.clone();
+                                                move |s, _, _, cx| {
+                                                    let result = wezterm_ssh::known_hosts::remove(
+                                                        &HostStore::known_hosts_path(),
+                                                        &endpoint,
+                                                        &pin,
+                                                    );
+                                                    s.reload_known_hosts();
+                                                    s.notify_error(result, cx);
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(self.mono(pin).text_size(px(12.)))
+                    }),
+                ))
             }
         };
         self.tool_page("known-hosts-page", header, body)
@@ -696,7 +716,8 @@ impl AppView {
     }
 
     pub(super) fn keychain_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let columns = Self::card_columns(self.tool_content_width(w), ASSET_CARD_MIN_WIDTH);
+        let available = self.tool_content_width(w);
+        let columns = Self::card_columns(available, ASSET_CARD_MIN_WIDTH);
         let header = self.tool_header(w).child(self.title("Keychain")).child(
             self.add_button("add-credential", "Add")
                 .child(Icon::new(IconName::ChevronDown).size(px(13.)))
@@ -709,7 +730,7 @@ impl AppView {
             .tool_content(w)
             .child(self.section_label(format!("KEYS · {}", self.store.keys.len())))
             .child(
-                Self::card_grid(columns)
+                Self::card_grid(available, columns)
                     .when(
                         self.drawer
                             .as_ref()
@@ -764,7 +785,7 @@ impl AppView {
                     .child(format!("Identities · {}", self.store.identities.len())),
             )
             .child(
-                Self::card_grid(columns)
+                Self::card_grid(available, columns)
                     .when(
                         self.drawer
                             .as_ref()
@@ -819,8 +840,8 @@ impl AppView {
         self.tool_page("keychain-page", header, body)
             .into_any_element()
     }
-    fn asset_card(&self, id: impl Into<ElementId>, icon: IconName) -> Stateful<Div> {
-        div()
+    fn asset_card(&self, id: (&'static str, usize), icon: IconName) -> Stateful<Div> {
+        let card = div()
             .id(id)
             .w_full()
             .min_w_0()
@@ -838,12 +859,18 @@ impl AppView {
                 d.bg(self.c(self.col().hover))
                     .border_color(self.c(self.col().border_strong))
             })
-            .child(self.asset_icon(Icon::new(icon)))
+            .child(self.asset_icon(Icon::new(icon)));
+        #[cfg(test)]
+        let card = card.when(id.1 == 0, |d| {
+            d.when_some(self.scrollers.get(id.0), |d, h| d.track_scroll(h))
+        });
+        card
     }
 
     pub(super) fn new_tab_page(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self.new_tab_search.read(cx).value().trim().to_lowercase();
-        let columns = Self::card_columns(self.tool_content_width(w), ASSET_CARD_MIN_WIDTH);
+        let available = self.tool_content_width(w);
+        let columns = Self::card_columns(available, ASSET_CARD_MIN_WIDTH);
         let groups: Vec<_> = self
             .workspaces
             .tab_groups
@@ -879,7 +906,8 @@ impl AppView {
             .iter()
             .filter(|v| self.matches_host(self.store.workspace_host(&v.host), &query, ""))
             .collect();
-        let (host_cards, host_count) = self.host_tiles(&query, "", columns, cx);
+        let (host_cards, host_count) = self.host_tiles(&query, &self.new_tab_group, available, cx);
+        let show_host_filters = !self.store.groups.is_empty() && !self.store.hosts.is_empty();
         let has_results =
             !groups.is_empty() || !saved.is_empty() || !recent.is_empty() || host_count > 0;
         let local = self
@@ -890,163 +918,159 @@ impl AppView {
             .child(self.title("New Tab"))
             .child(self.search_toolbar(w, local, &self.new_tab_search, cx))
             .child(self.muted("Enter user@hostname to connect, or reopen a saved workspace."));
-        let body =
-            self.tool_content(w)
-                .when(!groups.is_empty(), |d| {
-                    d.child(self.section_label("TAB GROUPS")).child(
-                        Self::card_grid(columns).children(groups.into_iter().enumerate().map(
-                            |(i, g)| {
-                                let group = g.clone();
-                                let menu = g.clone();
-                                let count = g.tabs.len() + usize::from(g.new_tab_open);
-                                self.asset_card(("saved-tab-group", i), IconName::Folder)
-                                    .group("saved-group")
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(div().truncate().child(g.name.clone()))
-                                            .child(self.muted(format!(
-                                                "{count} {}",
-                                                if count == 1 { "tab" } else { "tabs" }
-                                            ))),
-                                    )
-                                    .child(
-                                        self.icon(("saved-group-menu", i), IconName::Ellipsis)
-                                            .opacity(0.55)
-                                            .group_hover("saved-group", |d| d.opacity(1.))
-                                            .on_click(cx.listener(
-                                                move |s, e: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    s.menu = Some((
-                                                        MenuKind::SavedGroup(menu.clone()),
-                                                        e.position(),
-                                                    ));
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .on_click(cx.listener(move |s, _, w, cx| {
+        let body = self
+            .tool_content(w)
+            .when(!groups.is_empty(), |d| {
+                d.child(self.section_label("TAB GROUPS")).child(
+                    Self::card_grid(available, columns).children(
+                        groups.into_iter().enumerate().map(|(i, g)| {
+                            let group = g.clone();
+                            let menu = g.clone();
+                            let count = g.tabs.len() + usize::from(g.new_tab_open);
+                            self.asset_card(("saved-tab-group", i), IconName::Folder)
+                                .group("saved-group")
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().truncate().child(g.name.clone()))
+                                        .child(self.muted(format!(
+                                            "{count} {}",
+                                            if count == 1 { "tab" } else { "tabs" }
+                                        ))),
+                                )
+                                .child(
+                                    self.icon(("saved-group-menu", i), IconName::Ellipsis)
+                                        .opacity(0.55)
+                                        .group_hover("saved-group", |d| d.opacity(1.))
+                                        .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            s.menu = Some((
+                                                MenuKind::SavedGroup(menu.clone()),
+                                                e.position(),
+                                            ));
+                                            cx.notify();
+                                        })),
+                                )
+                                .on_click(
+                                    cx.listener(move |s, _, w, cx| {
                                         s.open_saved_group(&group, w, cx)
-                                    }))
-                            },
-                        )),
-                    )
-                })
-                .when(!saved.is_empty(), |d| {
-                    d.child(self.section_label("SAVED WORKSPACES")).child(
-                        Self::card_grid(columns).children(saved.into_iter().enumerate().map(
-                            |(i, v)| {
-                                if let Some(f) = self.drawer.as_ref().filter(
-                            |f| matches!(&f.kind, FormKind::RenameWorkspace(ws) if ws.id == v.id),
-                        ) {
-                            return self
-                                .name_editor(f, cx)
-                                .w_full()
+                                    }),
+                                )
+                        }),
+                    ),
+                )
+            })
+            .when(!saved.is_empty(), |d| {
+                let cards = saved.into_iter().enumerate().map(|(i, v)| {
+                    if let Some(f) = self.drawer.as_ref().filter(
+                        |f| matches!(&f.kind, FormKind::RenameWorkspace(ws) if ws.id == v.id),
+                    ) {
+                        return self
+                            .name_editor(f, cx)
+                            .w_full()
+                            .min_w_0()
+                            .into_any_element();
+                    }
+                    let open = v.clone();
+                    let remove = v.clone();
+                    self.asset_card(("workspace", i), IconName::LayoutDashboard)
+                        .group("workspace")
+                        .child(
+                            div()
+                                .flex_1()
                                 .min_w_0()
-                                .into_any_element();
-                        }
-                                let open = v.clone();
-                                let remove = v.clone();
-                                self.asset_card(("workspace", i), IconName::LayoutDashboard)
-                                    .group("workspace")
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(div().truncate().child(v.name.clone()))
-                                            .child(self.muted(format!(
-                                                "{} terminals",
-                                                v.layout.pane_count()
-                                            ))),
-                                    )
-                                    .child(
-                                        self.icon(("saved-menu", i), IconName::Ellipsis)
-                                            .opacity(0.55)
-                                            .group_hover("workspace", |d| d.opacity(1.))
-                                            .on_click(cx.listener(
-                                                move |s, e: &ClickEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    s.menu = Some((
-                                                        MenuKind::Saved(remove.clone()),
-                                                        e.position(),
-                                                    ));
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        s.restore(open.clone(), w, cx)
-                                    }))
-                                    .into_any_element()
-                            },
-                        )),
-                    )
-                })
-                .when(!recent.is_empty(), |d| {
-                    d.child(self.section_label("RECENT CONNECTIONS")).child(
-                        Self::card_grid(columns).children(recent.into_iter().enumerate().map(
-                            |(i, v)| {
-                                let host = self.store.workspace_host(&v.host).clone();
-                                let remove = v.clone();
-                                self.asset_card(("recent", i), IconName::SquareTerminal)
-                                    .group("recent")
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(div().truncate().child(host.label.clone()))
-                                            .child(self.mono(host.endpoint()).truncate()),
-                                    )
-                                    .child(
-                                        self.close(("remove-recent", i))
-                                            .opacity(0.55)
-                                            .group_hover("recent", |d| d.opacity(1.))
-                                            .tooltip(|_, cx| {
-                                                cx.new(|_| {
-                                                    gpui_component::tooltip::Tooltip::new(
-                                                        "Remove from recent connections",
-                                                    )
-                                                })
-                                                .into()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().truncate().child(v.name.clone()))
+                                .child(self.muted(format!("{} terminals", v.layout.pane_count()))),
+                        )
+                        .child(
+                            self.icon(("saved-menu", i), IconName::Ellipsis)
+                                .opacity(0.55)
+                                .group_hover("workspace", |d| d.opacity(1.))
+                                .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    s.menu = Some((MenuKind::Saved(remove.clone()), e.position()));
+                                    cx.notify();
+                                })),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| s.restore(open.clone(), w, cx)))
+                        .into_any_element()
+                });
+                d.child(self.section_label("SAVED WORKSPACES"))
+                    .child(Self::card_grid(available, columns).children(cards))
+            })
+            .when(!recent.is_empty(), |d| {
+                d.child(self.section_label("RECENT CONNECTIONS")).child(
+                    Self::card_grid(available, columns).children(
+                        recent.into_iter().enumerate().map(|(i, v)| {
+                            let host = self.store.workspace_host(&v.host).clone();
+                            let remove = v.clone();
+                            self.asset_card(("recent", i), IconName::SquareTerminal)
+                                .group("recent")
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(div().truncate().child(host.label.clone()))
+                                        .child(self.mono(host.endpoint()).truncate()),
+                                )
+                                .child(
+                                    self.close(("remove-recent", i))
+                                        .opacity(0.55)
+                                        .group_hover("recent", |d| d.opacity(1.))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                gpui_component::tooltip::Tooltip::new(
+                                                    "Remove from recent connections",
+                                                )
                                             })
-                                            .on_click(cx.listener(move |s, _, w, cx| {
-                                                cx.stop_propagation();
-                                                s.clear_page_search(w, cx);
-                                                let result = s.workspaces.remove_recent(&remove);
-                                                s.notify_error(result, cx);
-                                            })),
-                                    )
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        s.connect(Some(host.clone()), w, cx)
-                                    }))
-                            },
-                        )),
-                    )
+                                            .into()
+                                        })
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            cx.stop_propagation();
+                                            s.clear_page_search(w, cx);
+                                            let result = s.workspaces.remove_recent(&remove);
+                                            s.notify_error(result, cx);
+                                        })),
+                                )
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.connect(Some(host.clone()), w, cx)
+                                }))
+                        }),
+                    ),
+                )
+            })
+            .when(host_count > 0 || show_host_filters, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.section_label("SAVED HOSTS"))
+                        .child(self.selection_actions(cx)),
+                )
+                .when(show_host_filters, |d| {
+                    d.child(self.host_group_filters(&self.new_tab_group, false, cx))
                 })
-                .when(host_count > 0, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.section_label("SAVED HOSTS"))
-                            .child(self.selection_actions(cx)),
-                    )
-                    .child(host_cards)
+                .when(host_count > 0, |d| d.child(host_cards))
+                .when(host_count == 0 && (has_results || query.is_empty()), |d| {
+                    d.child(self.muted("No saved hosts match this filter."))
                 })
-                .when(!has_results, |d| {
+            })
+            .when(
+                !has_results && (!show_host_filters || !query.is_empty()),
+                |d| {
                     if query.is_empty() {
                         d.child(
                             self.compact_state(
@@ -1076,7 +1100,8 @@ impl AppView {
                             ),
                         )
                     }
-                });
+                },
+            );
         self.tool_page("new-tab-page", header, body)
             .into_any_element()
     }
@@ -1117,7 +1142,8 @@ impl AppView {
                     ))
                     .child(filters),
             );
-        let columns = Self::card_columns(self.tool_content_width(w), SERVICE_CARD_MIN_WIDTH);
+        let available = self.tool_content_width(w);
+        let columns = Self::card_columns(available, SERVICE_CARD_MIN_WIDTH);
         let body = self
             .tool_content(w)
             .when(
@@ -1150,7 +1176,7 @@ impl AppView {
                 },
             )
             .child(
-                Self::card_grid(columns).children(
+                Self::card_grid(available, columns).children(
                     self.forwarding
                         .iter()
                         .enumerate()

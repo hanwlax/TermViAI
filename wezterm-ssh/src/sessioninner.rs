@@ -606,48 +606,45 @@ impl SessionInner {
     }
 
     fn do_keepalive(&mut self, sess: &mut SessionWrap) -> anyhow::Result<()> {
-        match sess {
-            #[cfg(feature = "ssh2")]
-            SessionWrap::Ssh2(_sess) => Ok(()),
-            #[cfg(feature = "libssh-rs")]
-            SessionWrap::LibSsh(sess) => {
-                // We implement a very basic keep alive mechanism here;
-                // every ServerAliveInterval seconds (if non-zero), we will
-                // send an ignore packet.
-                // Unlike the openssh client, we do not have a ServerAliveCountMax
-                // limit (because it is not clear how we could correctly implement
-                // that based on what we can see here in this crate), nor do we
-                // explicitly trigger a disconnect if there is an error with
-                // the ignore packet.
-                if let Some(duration) = self.keep_alive {
-                    if self.last_keep_alive.elapsed() >= duration {
-                        log::trace!("sending keep alive");
-                        self.last_keep_alive = Instant::now();
-                        let ignore_me = [0x42; 128];
-                        let result = sess.sess.send_ignore(&ignore_me);
-                        self.diagnostics
-                            .keepalive(result.as_ref().err().map(|e| format!("{e:#}")));
-                        if let Err(err) = result {
-                            log::warn!(
-                                "Error sending SSH keepalive to {}:{}: {err:#}",
-                                self.config
-                                    .get("hostname")
-                                    .map(String::as_str)
-                                    .unwrap_or("unknown"),
-                                self.config.get("port").map(String::as_str).unwrap_or("22"),
-                            );
-                        }
-                    }
+        #[cfg(feature = "libssh-rs")]
+        if let (SessionWrap::LibSsh(peer), Some(interval)) = (sess, self.keep_alive) {
+            if peer.probe.is_none() {
+                if self.last_keep_alive.elapsed() < interval {
+                    return Ok(());
                 }
-                Ok(())
+                peer.probe = Some(
+                    peer.sess
+                        .new_channel()
+                        .context("Creating SSH liveness probe")?,
+                );
+                self.last_keep_alive = Instant::now();
             }
+            // Opening a channel requires a reply, even when the server refuses extra sessions.
+            // No PTY, shell or command is requested. Resume the same nonblocking request.
+            let deadline = interval.saturating_mul(3);
+            let result = match peer.probe.as_ref().unwrap().open_session() {
+                Ok(()) | Err(libssh_rs::Error::RequestDenied(_)) => Ok(()),
+                Err(libssh_rs::Error::TryAgain) if self.last_keep_alive.elapsed() < deadline => {
+                    return Ok(());
+                }
+                Err(libssh_rs::Error::TryAgain) => Err(anyhow!(
+                    "SSH peer did not answer the liveness probe within {} seconds",
+                    deadline.as_secs()
+                )),
+                Err(err) => Err(anyhow!(err).context("Checking SSH peer liveness")),
+            };
+            self.diagnostics
+                .keepalive(result.as_ref().err().map(|err| format!("{err:#}")));
+            result?;
+            peer.probe.take();
+            self.last_keep_alive = Instant::now();
         }
+        Ok(())
     }
 
     fn request_loop(&mut self, sess: &mut SessionWrap) -> anyhow::Result<()> {
         let mut sleep_delay = Duration::from_millis(100);
-        // Only libssh currently schedules IGNORE packets in do_keepalive.
-        // Applying that deadline to ssh2 would spin once it expired.
+        self.last_keep_alive = Instant::now();
         let scheduled_keepalive = match &*sess {
             #[cfg(feature = "ssh2")]
             SessionWrap::Ssh2(_) => None,
@@ -656,7 +653,7 @@ impl SessionInner {
         };
         self.diagnostics.keepalive_mode(
             if scheduled_keepalive.is_some() {
-                "ssh_ignore_no_reply"
+                "ssh_channel_open_reply"
             } else {
                 "disabled"
             },
@@ -666,8 +663,8 @@ impl SessionInner {
             .event("authenticated", serde_json::json!({}));
 
         loop {
-            self.do_keepalive(sess)?;
             self.tick_io()?;
+            self.do_keepalive(sess)?;
             self.drain_request_pipe();
             self.dispatch_pending_requests(sess)?;
             self.connect_pending_agent_forward_channels(sess);
@@ -679,6 +676,12 @@ impl SessionInner {
                 return Ok(());
             }
 
+            let awaiting_reply = match &*sess {
+                #[cfg(feature = "libssh-rs")]
+                SessionWrap::LibSsh(peer) => peer.probe.is_some(),
+                #[cfg(feature = "ssh2")]
+                SessionWrap::Ssh2(_) => false,
+            };
             let mut poll_array = vec![
                 pollfd {
                     fd: self.sender_read.as_socket_descriptor(),
@@ -687,7 +690,7 @@ impl SessionInner {
                 },
                 pollfd {
                     fd: sess.as_socket_descriptor(),
-                    events: sess.get_poll_flags(),
+                    events: sess.get_poll_flags() | if awaiting_reply { POLLIN } else { 0 },
                     revents: 0,
                 },
             ];
@@ -717,11 +720,16 @@ impl SessionInner {
                 }
             }
 
-            // Outgoing IGNORE packets do not require the server to reply.
-            // An idle socket may never wake poll, so enforce our own deadline.
+            // Enforce the probe deadline even when a blackholed socket never wakes poll.
             let timeout = ssh_poll_timeout(
                 sleep_delay,
-                scheduled_keepalive,
+                scheduled_keepalive.map(|i| {
+                    if awaiting_reply {
+                        i.saturating_mul(3)
+                    } else {
+                        i
+                    }
+                }),
                 self.last_keep_alive.elapsed(),
             );
             poll(&mut poll_array, Some(timeout)).context("poll")?;
@@ -1230,7 +1238,40 @@ impl SessionInner {
             #[cfg(feature = "libssh-rs")]
             SessionWrap::LibSsh(s) => {
                 let channel = s.sess.new_channel()?;
-                channel.open_forward(host, port, "127.0.0.1", 0)?;
+                let timeout = self
+                    .config
+                    .get("connecttimeout")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|t| *t > 0)
+                    .unwrap_or(10);
+                let budget = Duration::from_secs(timeout);
+                let started = Instant::now();
+                let blocking = s.sess.is_blocking();
+                s.sess.set_blocking(false);
+                let opened = loop {
+                    match channel.open_forward(host, port, "127.0.0.1", 0) {
+                        Err(libssh_rs::Error::TryAgain) => {
+                            let remaining = budget.saturating_sub(started.elapsed());
+                            if remaining.is_zero() {
+                                break Err(anyhow!("Jump host did not confirm the forwarding channel within {timeout} seconds"));
+                            }
+                            let mut fd = [pollfd {
+                                fd: sess.as_socket_descriptor(),
+                                events: POLLIN | sess.get_poll_flags(),
+                                revents: 0,
+                            }];
+                            if let Err(err) = poll(&mut fd, Some(remaining.min(MAX_IDLE_POLL_WAIT)))
+                            {
+                                break Err(
+                                    anyhow!(err).context("Waiting for jump host channel reply")
+                                );
+                            }
+                        }
+                        result => break result.map_err(Into::into),
+                    }
+                };
+                s.sess.set_blocking(blocking);
+                opened?;
                 ChannelWrap::LibSsh(channel)
             }
             #[cfg(feature = "ssh2")]

@@ -11,6 +11,7 @@ pub(crate) struct Ssh2Session {
 #[cfg(feature = "libssh-rs")]
 pub(crate) struct LibSshSession {
     pub sess: libssh_rs::Session,
+    pub probe: Option<libssh_rs::Channel>,
     pub sftp: Option<SftpWrap>,
 }
 
@@ -30,7 +31,11 @@ impl SessionWrap {
 
     #[cfg(feature = "libssh-rs")]
     pub fn with_libssh(sess: libssh_rs::Session) -> Self {
-        Self::LibSsh(LibSshSession { sess, sftp: None })
+        Self::LibSsh(LibSshSession {
+            sess,
+            probe: None,
+            sftp: None,
+        })
     }
 
     pub fn set_blocking(&mut self, blocking: bool) {

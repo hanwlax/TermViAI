@@ -918,6 +918,173 @@ mod tests {
                         std::process::exit(1);
                     }
                 }
+                // Match the reported 831 x 964 window including its 1 px native frame.
+                // Four group pills wrap the selection hint and the 18 host rows require scrolling.
+                let first_host = ScrollHandle::new();
+                cx.update(|cx| app.update(cx, |s, cx| {
+                    s.page = Page::Hosts;
+                    s.menu = None;
+                    let mut store = super::HostStore::default();
+                    let mut ids = vec![String::new(); 2];
+                    for (name, count) in [("blue-c-4", 5), ("HiDevLab", 5), ("hw cloud", 2), ("ncard", 4)] {
+                        let id = store.add_group(name, "").unwrap();
+                        ids.extend(std::iter::repeat_n(id, count));
+                    }
+                    store.hosts = ids.into_iter().enumerate().map(|(i, group_id)| super::Host {
+                        label: format!("Saved host {i}"), address: format!("host-{i}.example.invalid"),
+                        group_id, authentication: Some(super::Authentication::Key), ..Default::default()
+                    }).collect();
+                    s.store = store;
+                    s.scrollers.insert("host", first_host.clone());
+                    cx.notify();
+                })).unwrap();
+                // With a full host library, changing the column count also toggles vertical scrolling.
+                let section_ids = ["saved-tab-group", "workspace", "recent", "host"];
+                cx.update(|cx| app.update(cx, |s, cx| {
+                    s.page = Page::NewTab;
+                    for (i, name) in ["NPUs", "Kimi Flash MLA"].into_iter().enumerate() {
+                        s.workspaces.tab_groups.push(super::SavedTabGroup {
+                            id: i.to_string(), name: name.into(), tabs: vec![], active_tab: None, new_tab_open: true,
+                        });
+                        s.workspaces.saved.push(super::SavedWorkspace {
+                            id: i.to_string(), name: format!("Workspace {i}"),
+                            layout: super::SavedLayout::Pane { host: s.store.hosts[i].clone() }, updated_at_ms: 0,
+                        });
+                    }
+                    for key in &section_ids[..3] {
+                        s.scrollers.insert(key, ScrollHandle::new());
+                    }
+                    cx.notify();
+                })).unwrap();
+                for (width, with_recent) in [(2185., false), (1280., false), (829., false),
+                                               (1280., true), (2185., false), (1280., false)] {
+                    unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
+                    let ok = cx.update_window(window.into(), |_, w, cx| {
+                        app.update(cx, |s, cx| {
+                            s.workspaces.recent.clear();
+                            if with_recent {
+                                s.workspaces.recent.push(super::RecentConnection { host: s.store.hosts[0].clone(), last_connected_ms: 0 });
+                            }
+                            cx.notify();
+                        });
+                        w.refresh();
+                        w.draw(cx).clear();
+                        let s = app.read(cx);
+                        let expected_width = if width == 2185. { 312. } else if width == 1280. { 335. } else { 593. };
+                        let mut last_bottom = px(0.);
+                        let mut valid = true;
+                        for key in section_ids {
+                            if key == "recent" && !with_recent { continue; }
+                            let card = &s.scrollers[key];
+                            let bounds = card.bounds();
+                            let text = card.bounds_for_item(1).unwrap();
+                            eprintln!("New Tab {width}, recent={with_recent}, {key}: {bounds:?}, label {text:?}");
+                            valid &= (bounds.size.width - px(expected_width)).abs() <= px(1.)
+                                && bounds.top() > last_bottom && text.size.width > px(60.)
+                                && text.bottom() <= bounds.bottom() && text.right() <= bounds.right();
+                            last_bottom = bounds.bottom();
+                        }
+                        valid
+                    }).unwrap();
+                    if !ok {
+                        eprintln!("New Tab card sections collapsed or overlapped on resize");
+                        std::process::exit(1);
+                    }
+                }
+                cx.update(|cx| app.update(cx, |s, cx| {
+                    s.page = Page::Hosts;
+                    s.workspaces = super::WorkspaceStore::default();
+                    for key in &section_ids[..3] { s.scrollers.remove(key); }
+                    cx.notify();
+                })).unwrap();
+                for (width, expected) in [(829., 593.), (831., 595.), (832., 292.), (829., 593.)] {
+                    unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 962.))); }
+                    let ok = cx.update_window(window.into(), |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear();
+                        let card = first_host.bounds();
+                        let text = first_host.bounds_for_item(1).expect("host label and address");
+                        let list = &app.read(cx).scrollers["hosts-page"];
+                        eprintln!("Hosts {width} x 962: first card {card:?}, text {text:?}, expected width {expected}");
+                        (card.size.width - px(expected)).abs() <= px(1.)
+                            && text.size.width > px(60.)
+                            && text.left() >= card.left() && text.right() <= card.right()
+                            && (width >= 832. || list.max_offset().height > px(0.))
+                    }).unwrap();
+                    if !ok {
+                        eprintln!("Wrong host card geometry in the narrow grouped Hosts fixture");
+                        std::process::exit(1);
+                    }
+                }
+                cx.update(|cx| app.update(cx, |s, _| {
+                    s.scrollers.remove("host");
+                    s.store.groups.clear();
+                })).unwrap();
+                // Exercise the Hosts page with enough rows to scroll across a column breakpoint.
+                for (width, expected) in [(1455., 3), (1456., 4), (1457., 4), (1280., 3)] {
+                    unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
+                    let pos = cx.update_window(window.into(), |_, w, cx| {
+                        app.update(cx, |s, cx| {
+                            s.page = Page::Hosts;
+                            s.menu = None;
+                            s.store.hosts = (1..=41).map(|i| super::Host {
+                                label: format!("Long host label {i}"),
+                                address: format!("host-{i}.example.invalid"),
+                                authentication: Some(super::Authentication::Key),
+                                ..Default::default()
+                            }).collect();
+                            cx.notify();
+                        });
+                        w.refresh();
+                        w.draw(cx).clear();
+                        let pane = app.read(cx).scrollers["hosts-page"].bounds();
+                        let gutter = AppView::tool_gutter(w);
+                        coords(f32::from(pane.right()) - gutter - 27.,
+                               f32::from(pane.top()) + gutter + 28. + 16. + 36.)
+                    }).unwrap();
+                    unsafe {
+                        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
+                        SendMessageW(hwnd, WM_LBUTTONUP, None, Some(pos));
+                    }
+                    let opened = cx.update(|cx| matches!(&app.read(cx).menu,
+                        Some((MenuKind::Host(h), _)) if h.label == format!("Long host label {expected}"))).unwrap();
+                    if !opened {
+                        eprintln!("Hosts {width} px: rightmost card did not expose host {expected}");
+                        std::process::exit(1);
+                    }
+                }
+                // New Tab group pills filter only Saved Hosts and have no management menu.
+                let (pill, group_id) = cx.update_window(window.into(), |_, w, cx| {
+                    let id = app.update(cx, |s, cx| {
+                        s.page = Page::NewTab;
+                        s.menu = None;
+                        let id = s.store.add_group("Lab", "").unwrap();
+                        s.store.hosts[0].group_id = id.clone();
+                        cx.notify();
+                        id
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                    let pane = app.read(cx).scrollers["new-tab-page"].bounds();
+                    let gutter = AppView::tool_gutter(w);
+                    (coords(f32::from(pane.left()) + gutter + 105.,
+                            f32::from(pane.top()) + gutter + 48.), id)
+                }).unwrap();
+                unsafe {
+                    SendMessageW(hwnd, WM_RBUTTONDOWN, Some(WPARAM(2)), Some(pill));
+                    SendMessageW(hwnd, WM_RBUTTONUP, None, Some(pill));
+                    SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pill));
+                    SendMessageW(hwnd, WM_LBUTTONUP, None, Some(pill));
+                }
+                let filtered = cx.update(|cx| {
+                    let s = app.read(cx);
+                    s.menu.is_none() && s.group.is_empty() && s.new_tab_group == group_id
+                        && s.store.hosts.iter().filter(|h| s.matches_host(h, "", &s.new_tab_group)).count() == 1
+                }).unwrap();
+                if !filtered {
+                    eprintln!("New Tab group pill did not independently filter Saved Hosts");
+                    std::process::exit(1);
+                }
                 unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(1280., 820.))); }
                 for (page, scroll_id) in [
                     (Page::Keychain, "keychain-page"), (Page::Hosts, "hosts-page"),

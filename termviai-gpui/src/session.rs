@@ -912,7 +912,7 @@ mod tests {
             wait_for(s, || s.state.lock().unwrap().ended);
         }
     }
-    fn fixture_session(id: usize, logs: &std::path::Path) -> Arc<Session> {
+    fn fixture_candidate(logs: &std::path::Path) -> Candidate {
         let dir = std::env::var("TERMVIAI_AUTH_FIXTURE").unwrap();
         let mut config = wezterm_ssh::Config::new().for_host("127.0.0.1");
         for (k, v) in [
@@ -931,17 +931,21 @@ mod tests {
         ] {
             config.insert(k.into(), v);
         }
+        Candidate {
+            label: "fixture".into(),
+            config,
+            error: None,
+        }
+    }
+
+    fn fixture_session(id: usize, logs: &std::path::Path) -> Arc<Session> {
         let s = Session::start(
             id,
             Some(Host::default()),
             Theme::Ink,
             LocalShell::default(),
             vec![Host::default()],
-            Some(Ok(vec![vec![Candidate {
-                label: "fixture".into(),
-                config,
-                error: None,
-            }]])),
+            Some(Ok(vec![vec![fixture_candidate(logs)]])),
         );
         let mut revision = u64::MAX;
         wait_for(&s, || {
@@ -1016,7 +1020,7 @@ mod tests {
         assert!(end["local_port"].as_u64().unwrap() > 0);
         assert_eq!(end["peer_port"], 22371);
         assert_eq!(end["terminal_session_id"], 411);
-        assert_eq!(end["keepalive_mode"], "ssh_ignore_no_reply");
+        assert_eq!(end["keepalive_mode"], "ssh_channel_open_reply");
         assert!(end["last_keepalive_success_at"].is_string());
         assert!(
             records
@@ -1029,6 +1033,71 @@ mod tests {
                 .contains("fixture-drop")
         );
     }
+    #[test]
+    #[ignore = "Requires the local synthetic SSH fixture and TERMVIAI_AUTH_FIXTURE"]
+    fn ssh_silent_peer_goes_offline_while_healthy_session_stays_online() {
+        let logs = tempfile::tempdir().unwrap();
+        let healthy = fixture_session(412, logs.path());
+        let stalled = fixture_session(413, logs.path());
+        stalled.send(b"fixture-silent\r").unwrap();
+        wait_for(&stalled, || {
+            screen_text(&stalled).contains("fixture-silent")
+        });
+        wait_for(&stalled, || stalled.status() == PaneStatus::Offline);
+        assert!(diagnostic_records(logs.path()).iter().any(|r| {
+            r["event"] == "transport_error"
+                && r["detail"]["error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("liveness probe"))
+        }));
+        healthy.send(b"still-online\r").unwrap();
+        wait_for(&healthy, || screen_text(&healthy).contains("still-online"));
+        assert_eq!(healthy.status(), PaneStatus::Online);
+    }
+
+    #[test]
+    #[ignore = "Requires the local synthetic SSH fixture and TERMVIAI_AUTH_FIXTURE"]
+    fn ssh_second_hop_reports_refusal_then_retries_on_the_same_jump() {
+        let logs = tempfile::tempdir().unwrap();
+        let jump = fixture_candidate(logs.path());
+        let mut target = jump.clone();
+        target.config.insert("port".into(), "22372".into());
+        let s = Session::start(
+            414,
+            Some(Host::default()),
+            Theme::Ink,
+            LocalShell::default(),
+            vec![Host::default(), Host::default()],
+            Some(Ok(vec![vec![jump], vec![target]])),
+        );
+        let trust = |v: &authentication::View| {
+            if v.phase == Phase::Verify {
+                s.auth.answer_host(v.revision, true).unwrap();
+            }
+        };
+        wait_for(&s, || {
+            let v = s.auth.view();
+            trust(&v);
+            v.retry_hop && v.phase == Phase::Failed
+        });
+        let v = s.auth.view();
+        assert_eq!(v.hop, 1);
+        assert!(
+            v.error.contains("127.0.0.1:22372") && !v.error.contains("TryAgain"),
+            "{}",
+            v.error
+        );
+        assert!(v.logs.contains(&v.error));
+        s.auth
+            .respond(v.revision, authentication::Command::RetryHop)
+            .unwrap();
+        wait_for(&s, || {
+            trust(&s.auth.view());
+            s.online()
+        });
+        wait_for(&s, || screen_text(&s).contains("fixture-ready"));
+    }
+
     #[test]
     fn stored_authentication_retains_priority() {
         let host = Host {

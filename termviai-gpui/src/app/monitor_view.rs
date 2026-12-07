@@ -506,13 +506,16 @@ impl AppView {
                             ))
                         })
                         .child(
-                            Self::card_grid(Self::card_columns(resource_width, NPU_CARD_MIN_WIDTH))
-                                .children(
-                                    snapshot
-                                        .cards()
-                                        .into_iter()
-                                        .map(|npu| self.monitor_npu_card(id, npu, cx)),
-                                ),
+                            Self::card_grid(
+                                resource_width,
+                                Self::card_columns(resource_width, NPU_CARD_MIN_WIDTH),
+                            )
+                            .children(
+                                snapshot
+                                    .cards()
+                                    .into_iter()
+                                    .map(|npu| self.monitor_npu_card(id, npu, cx)),
+                            ),
                         )
                         .child(self.muted("Hover a card to preview processes · Click to inspect"));
                 } else {
@@ -619,7 +622,7 @@ impl AppView {
             } else if !ids.is_empty() {
                 body = match self.settings.monitor_view_mode {
                     MonitorViewMode::Grid => body.child(
-                        Self::card_grid(Self::card_columns(width, 280.).min(3))
+                        Self::card_grid(width, Self::card_columns(width, 280.).min(3))
                             .children(ids.into_iter().map(|id| self.monitor_host_card(id, cx))),
                     ),
                     MonitorViewMode::Table => body.child(self.monitor_table(&ids, cx)),

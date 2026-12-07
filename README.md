@@ -54,8 +54,10 @@ the underlying channel/transport error, and keepalive interval, attempts, send
 results and last-send times. `terminal_ended` records when the terminal observes
 EOF, an error, cancellation or process exit; correlate its connection ID with
 `channel_read_closed` and `transport_error` for the underlying cause. Channel
-read/write ages measure terminal payload activity, not TCP ACKs. IGNORE keepalive
-send success does **not** establish that the server replied. Proxy connections
+read/write ages measure terminal payload activity. Terminal sessions periodically request
+a channel on their own SSH transport. A confirmation or explicit refusal proves the
+peer replied. A probe unanswered for three keepalive intervals ends the session.
+Port Forwarding records its separate keepalive mode in the log. Proxy connections
 may expose proxy/socketpair endpoints instead of the final SSH server.
 Terminal contents, commands, passwords and keys are not recorded. Logs rotate at
 4 MiB with three backups per app process; logs untouched for seven days are
