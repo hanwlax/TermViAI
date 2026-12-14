@@ -243,7 +243,11 @@ impl ParsedConfigFile {
                 let k = k.trim().to_lowercase();
                 let v = v[1..].trim();
 
-                let v = if v.starts_with('"') && v.ends_with('"') {
+                // A Windows ProxyCommand is CMD source. Its first and last
+                // quotes can belong to different arguments.
+                let v = if cfg!(windows) && k == "proxycommand" && v != "\"none\"" {
+                    v
+                } else if v.starts_with('"') && v.ends_with('"') {
                     &v[1..v.len() - 1]
                 } else {
                     v
@@ -831,6 +835,25 @@ mod test {
 }
 "#
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn proxy_command_keeps_quoted_program_and_arguments() {
+        let mut config = Config::new();
+        config.add_config_string(
+            r#"
+            Host example
+                ProxyCommand "C:\Program Files\node.exe" "C:\TAP adapter.js" "%h"
+            Host direct
+                ProxyCommand "none"
+            "#,
+        );
+        assert_eq!(
+            config.for_host("example")["proxycommand"],
+            r#""C:\Program Files\node.exe" "C:\TAP adapter.js" "example""#
+        );
+        assert_eq!(config.for_host("direct")["proxycommand"], "none");
     }
 
     #[test]

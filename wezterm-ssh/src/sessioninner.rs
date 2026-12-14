@@ -478,85 +478,46 @@ impl SessionInner {
             return Ok((socket_from_descriptor(tunnel), None));
         }
         if let Some(gateway) = self.config.get(crate::jump_host::CONFIG_KEY) {
-            use std::io::copy;
-            use std::net::Shutdown;
-            use std::process::Stdio;
-            let mut cmd = crate::jump_host::JumpHost::parse(gateway)?.command(
+            let cmd = crate::jump_host::JumpHost::parse(gateway)?.command(
                 hostname,
                 port,
                 &self.config,
             )?;
-            let (local, peer) = socketpair()?;
-            let mut output = socket_from_descriptor(peer);
-            let mut input = output.try_clone()?;
-            // Windows OpenSSH expects pipes on stdin/stdout. Keep its binary
-            // stream separate from diagnostics and the target's SSH handshake.
-            let mut child = KillOnDropChild(
-                cmd.stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .with_context(|| {
-                        format!("Starting the OpenSSH client for jump host {gateway}")
-                    })?,
-            );
-            let mut stdin = child.0.stdin.take().unwrap();
-            let mut stdout = child.0.stdout.take().unwrap();
-            std::thread::Builder::new()
-                .name("jump-stdin".into())
-                .spawn(move || {
-                    let _ = copy(&mut input, &mut stdin);
-                })?;
-            std::thread::Builder::new()
-                .name("jump-stdout".into())
-                .spawn(move || {
-                    let _ = copy(&mut stdout, &mut output);
-                    let _ = output.shutdown(Shutdown::Both);
-                })?;
-            return Ok((socket_from_descriptor(local), Some(child)));
+            let (socket, child) = spawn_piped_proxy(cmd)
+                .with_context(|| format!("Starting the OpenSSH client for jump host {gateway}"))?;
+            return Ok((socket, Some(child)));
         }
         match self.config.get("proxycommand").map(|s| s.as_str()) {
             Some("none") | None => {}
+            #[cfg(windows)]
             Some(proxy_command) => {
-                let mut cmd;
-                if cfg!(windows) {
-                    let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd".to_string());
-                    cmd = std::process::Command::new(comspec);
-                    cmd.args(["/c", proxy_command]);
-                } else {
-                    cmd = std::process::Command::new("sh");
-                    cmd.args(["-c", &format!("exec {}", proxy_command)]);
-                }
+                let (socket, child) = spawn_windows_proxy_command(proxy_command)?;
+                return Ok((socket, Some(child)));
+            }
+            #[cfg(unix)]
+            Some(proxy_command) => {
+                use passfd::FdPassingExt;
+                use std::os::unix::io::{FromRawFd, IntoRawFd};
 
                 let (a, b) = socketpair()?;
-
-                cmd.stdin(b.as_stdio()?);
-                cmd.stdout(b.as_stdio()?);
-                cmd.stderr(std::process::Stdio::inherit());
-                let child = cmd
+                let child = std::process::Command::new("sh")
+                    .args(["-c", &format!("exec {}", proxy_command)])
+                    .stdin(b.as_stdio()?)
+                    .stdout(b.as_stdio()?)
+                    .stderr(std::process::Stdio::inherit())
                     .spawn()
                     .with_context(|| format!("spawning ProxyCommand {}", proxy_command))?;
 
-                #[cfg(unix)]
-                unsafe {
-                    use passfd::FdPassingExt;
-                    use std::os::unix::io::{FromRawFd, IntoRawFd};
+                let raw = a.into_raw_fd();
+                let dest = match self.config.get("proxyusefdpass").map(|s| s.as_str()) {
+                    Some("yes") => raw.recv_fd()?,
+                    _ => raw,
+                };
 
-                    let raw = a.into_raw_fd();
-                    let dest = match self.config.get("proxyusefdpass").map(|s| s.as_str()) {
-                        Some("yes") => raw.recv_fd()?,
-                        _ => raw,
-                    };
-
-                    return Ok((Socket::from_raw_fd(dest), Some(KillOnDropChild(child))));
-                }
-                #[cfg(windows)]
-                unsafe {
-                    use std::os::windows::io::{FromRawSocket, IntoRawSocket};
-                    return Ok((
-                        Socket::from_raw_socket(a.into_raw_socket()),
-                        Some(KillOnDropChild(child)),
-                    ));
-                }
+                return Ok((
+                    unsafe { Socket::from_raw_fd(dest) },
+                    Some(KillOnDropChild(child)),
+                ));
             }
         }
 
@@ -1522,6 +1483,136 @@ where
         log::error!("{}: {:#}", what, err);
     }
     Ok(true)
+}
+
+#[cfg(windows)]
+fn spawn_windows_proxy_command(command: &str) -> anyhow::Result<(Socket, KillOnDropChild)> {
+    use std::os::windows::process::CommandExt;
+
+    let mut cmd =
+        std::process::Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd".into()));
+    // /s removes the outer quote pair. Pass the command verbatim so Rust
+    // doesn't backslash-escape the quotes that CMD must interpret itself.
+    cmd.creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args(["/d", "/s", "/c"])
+        .raw_arg(format!("\"{command}\""));
+    spawn_piped_proxy(cmd).context("spawning ProxyCommand")
+}
+
+#[cfg(windows)]
+fn proxy_socket_pair() -> anyhow::Result<(Socket, Socket)> {
+    use std::net::{TcpListener, TcpStream};
+
+    // filedescriptor's Windows socketpair uses synchronous handles. A blocking
+    // read on one thread can then prevent the other from writing the SSH banner.
+    // std creates overlapped sockets so both directions can progress independently.
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let peer = TcpStream::connect(listener.local_addr()?)?;
+    let (local, addr) = listener.accept()?;
+    anyhow::ensure!(addr == peer.local_addr()?, "Unexpected proxy socket peer");
+    local.set_nodelay(true)?;
+    peer.set_nodelay(true)?;
+    Ok((local.into(), peer.into()))
+}
+
+#[cfg(unix)]
+fn proxy_socket_pair() -> anyhow::Result<(Socket, Socket)> {
+    let (local, peer) = socketpair()?;
+    Ok((socket_from_descriptor(local), socket_from_descriptor(peer)))
+}
+
+/// Windows OpenSSH and Node expect pipes for stdio, while the SSH backends
+/// need a socket. Keep stderr out of the binary stream in both directions.
+fn spawn_piped_proxy(mut cmd: std::process::Command) -> anyhow::Result<(Socket, KillOnDropChild)> {
+    use std::io::copy;
+    use std::net::Shutdown;
+    use std::process::Stdio;
+
+    let (local, mut output) = proxy_socket_pair()?;
+    let mut input = output.try_clone()?;
+    let mut child = KillOnDropChild(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?,
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = child.0.stdout.take().unwrap();
+    std::thread::Builder::new()
+        .name("proxy-stdin".into())
+        .spawn(move || {
+            let _ = copy(&mut input, &mut stdin);
+        })?;
+    std::thread::Builder::new()
+        .name("proxy-stdout".into())
+        .spawn(move || {
+            let _ = copy(&mut stdout, &mut output);
+            let _ = output.shutdown(Shutdown::Both);
+        })?;
+    Ok((local, child))
+}
+
+#[cfg(all(test, windows))]
+mod windows_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_exit_delivers_banner_then_eof() -> anyhow::Result<()> {
+        let (mut socket, _child) = spawn_windows_proxy_command("echo SSH-2.0-test")?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut banner = Vec::new();
+        socket.read_to_end(&mut banner)?;
+        assert_eq!(banner, b"SSH-2.0-test\r\n");
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_preserves_cmd_quotes() -> anyhow::Result<()> {
+        let (mut socket, _child) = spawn_windows_proxy_command(r#"echo "TAP adapter""#)?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut echoed = String::new();
+        socket.read_to_string(&mut echoed)?;
+        assert_eq!(echoed, "\"TAP adapter\"\r\n");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires node.exe on PATH"]
+    fn node_proxy_round_trips_binary_data_over_pipes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("TAP adapter.js");
+        std::fs::write(&script, include_bytes!("../tests/fixtures/proxy.js"))?;
+        for node in ["node", r#""node.exe""#] {
+            let mut config = crate::Config::new();
+            config.add_config_string(&format!(
+                r#"ProxyCommand {} "{}" "TAP interface""#,
+                node,
+                script.display()
+            ));
+            check_node_proxy(&config.for_host("example")["proxycommand"])?;
+        }
+        Ok(())
+    }
+
+    fn check_node_proxy(command: &str) -> anyhow::Result<()> {
+        let (mut socket, _child) = spawn_windows_proxy_command(command)?;
+        let timeout = Some(Duration::from_secs(10));
+        socket.set_read_timeout(timeout)?;
+        socket.set_write_timeout(timeout)?;
+        let banner = b"SSH-2.0-OpenSSH_8.8\r\n";
+        let mut received = vec![0; banner.len()];
+        socket.read_exact(&mut received)?;
+        assert_eq!(received, banner);
+
+        let data: Vec<u8> = (0..=255).cycle().take(65536).collect();
+        socket.write_all(&data)?;
+        socket.shutdown(std::net::Shutdown::Write)?;
+        let mut echoed = Vec::new();
+        socket.read_to_end(&mut echoed)?;
+        assert_eq!(echoed.len(), data.len());
+        assert_eq!(echoed, data);
+        Ok(())
+    }
 }
 
 fn socket_from_descriptor(fd: FileDescriptor) -> Socket {
