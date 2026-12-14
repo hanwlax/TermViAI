@@ -187,6 +187,7 @@ fn local_command(shell: LocalShell) -> anyhow::Result<portable_pty::CommandBuild
         )?,
     };
     let mut command = portable_pty::CommandBuilder::new(program);
+    command.env("COLORTERM", "truecolor");
     command.arg(if shell == LocalShell::Cmd {
         "/Q"
     } else {
@@ -197,7 +198,10 @@ fn local_command(shell: LocalShell) -> anyhow::Result<portable_pty::CommandBuild
 
 #[cfg(not(windows))]
 fn local_command(_: LocalShell) -> anyhow::Result<portable_pty::CommandBuilder> {
-    Ok(portable_pty::CommandBuilder::new("/bin/sh"))
+    let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    Ok(command)
 }
 
 impl Session {
@@ -329,7 +333,7 @@ impl Session {
                             "xterm-256color",
                             PtySize::default(),
                             None,
-                            None,
+                            Some([("COLORTERM".to_owned(), "truecolor".to_owned())].into()),
                         ))?;
                         (Box::new(pty), Box::new(child))
                     } else {
@@ -616,6 +620,20 @@ pub fn authentication_plan(host: &Host, store: &HostStore, keepalive: u64) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_shell_advertises_truecolor() {
+        let command = local_command(LocalShell::Cmd).unwrap();
+        assert_eq!(
+            command.get_env("COLORTERM"),
+            Some(std::ffi::OsStr::new("truecolor"))
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            command.get_env("TERM"),
+            Some(std::ffi::OsStr::new("xterm-256color"))
+        );
+    }
+
     #[test]
     fn pane_status_tracks_startup_authentication_and_exit() {
         for phase in [

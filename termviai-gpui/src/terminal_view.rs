@@ -15,7 +15,10 @@ use termviai_gpui::{
     },
     theme::{Colors, Theme},
 };
-use wezterm_term::{KeyCode, KeyModifiers};
+use wezterm_term::{
+    CellAttributes, Intensity, KeyCode, KeyModifiers, Underline,
+    color::{ColorAttribute, ColorPalette, SrgbaTuple},
+};
 
 pub enum TerminalEvent {
     Input(usize, Input),
@@ -592,28 +595,15 @@ impl TerminalView {
                         break;
                     }
                     let attrs = cell.attrs();
-                    let mut fg = palette.resolve_fg(attrs.foreground());
-                    let mut bg = palette.resolve_bg(attrs.background());
-                    if attrs.reverse() {
-                        std::mem::swap(&mut fg, &mut bg);
-                    }
-                    if attrs.invisible() {
-                        fg = bg;
-                    }
-                    if selected
+                    let is_selected = selected
                         .as_ref()
-                        .is_some_and(|range| col < range.end && col + cell.width() > range.start)
-                    {
-                        bg = palette.selection_bg;
-                        fg = palette.selection_fg;
-                    }
-                    if focused
+                        .is_some_and(|range| col < range.end && col + cell.width() > range.start);
+                    let block_cursor = focused
                         && cursor_columns
                             .as_ref()
-                            .is_some_and(|range| range.contains(&col))
-                    {
-                        fg = palette.cursor_fg;
-                    }
+                            .is_some_and(|range| range.contains(&col));
+                    let CellColors { fg, bg, underline } =
+                        resolve_cell_colors(attrs, &palette, is_selected, block_cursor);
                     let end = (col + cell.width()).min(cols);
                     if let Some((_, previous_end, previous_bg)) = backgrounds.last_mut()
                         && *previous_bg == bg
@@ -638,15 +628,7 @@ impl TerminalView {
                         font: f,
                         color: rgba_color(fg),
                         background_color: None,
-                        underline: if attrs.underline() != wezterm_term::Underline::None {
-                            Some(UnderlineStyle {
-                                color: None,
-                                thickness: px(1.),
-                                wavy: false,
-                            })
-                        } else {
-                            None
-                        },
+                        underline,
                         strikethrough: if attrs.strikethrough() {
                             Some(StrikethroughStyle {
                                 color: None,
@@ -800,7 +782,60 @@ impl TerminalView {
         );
     }
 }
-fn rgba_color(c: wezterm_term::color::SrgbaTuple) -> Hsla {
+struct CellColors {
+    fg: SrgbaTuple,
+    bg: SrgbaTuple,
+    underline: Option<UnderlineStyle>,
+}
+
+fn resolve_cell_colors(
+    attrs: &CellAttributes,
+    palette: &ColorPalette,
+    selected: bool,
+    block_cursor: bool,
+) -> CellColors {
+    let mut fg = palette.resolve_fg(attrs.foreground());
+    let mut bg = palette.resolve_bg(attrs.background());
+    if attrs.reverse() {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    let apply_intensity = |color: SrgbaTuple, background: SrgbaTuple| {
+        if attrs.intensity() == Intensity::Half {
+            background.interpolate(color, 0.45)
+        } else {
+            color
+        }
+    };
+    fg = if attrs.invisible() {
+        bg
+    } else {
+        apply_intensity(fg, bg)
+    };
+    if selected {
+        bg = palette.selection_bg;
+        fg = palette.selection_fg;
+    }
+    if block_cursor {
+        fg = palette.cursor_fg;
+    }
+    let style = attrs.underline();
+    let underline = (style != Underline::None).then(|| UnderlineStyle {
+        color: match attrs.underline_color() {
+            _ if attrs.invisible() => Some(rgba_color(if block_cursor {
+                palette.cursor_bg
+            } else {
+                bg
+            })),
+            ColorAttribute::Default => None,
+            color => Some(rgba_color(apply_intensity(palette.resolve_fg(color), bg))),
+        },
+        thickness: px(1.),
+        wavy: style == Underline::Curly,
+    });
+    CellColors { fg, bg, underline }
+}
+
+fn rgba_color(c: SrgbaTuple) -> Hsla {
     Rgba {
         r: c.0,
         g: c.1,
@@ -1070,5 +1105,121 @@ impl EntityInputHandler for TerminalView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         Some(0)
+    }
+}
+
+#[cfg(test)]
+mod sgr_tests {
+    use super::{CellAttributes, ColorPalette, SrgbaTuple, Theme, resolve_cell_colors, rgba_color};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct Config;
+    impl wezterm_term::TerminalConfiguration for Config {
+        fn color_palette(&self) -> ColorPalette {
+            ColorPalette::default()
+        }
+    }
+
+    fn cell(sgr: &str) -> CellAttributes {
+        let mut term = wezterm_term::Terminal::new(
+            Default::default(),
+            Arc::new(Config),
+            "test",
+            "1",
+            Box::new(Vec::new()),
+        );
+        term.advance_bytes(format!("\x1b[{sgr}mX"));
+        term.screen_mut().get_cell(0, 0).unwrap().attrs().clone()
+    }
+
+    #[test]
+    fn prediction_is_faint_and_italic_on_each_theme() {
+        let attrs = cell("97;2;3");
+        assert!(attrs.italic());
+        for theme in Theme::ALL {
+            let p = theme.terminal_palette();
+            let fg = p.colors.0[15];
+            let colors = resolve_cell_colors(&attrs, &p, false, false);
+            assert_eq!(colors.fg, p.background.interpolate(fg, 0.45));
+            let (dark, light) = if theme == Theme::Light {
+                (fg, p.background)
+            } else {
+                (p.background, fg)
+            };
+            assert!(dark.0 + 0.25 < colors.fg.0 && colors.fg.0 < light.0 - 0.25);
+            for (sgr, index) in [("2;31", 1), ("2;32", 2)] {
+                let colors = resolve_cell_colors(&cell(sgr), &p, false, false);
+                assert_eq!(colors.fg, p.background.interpolate(p.colors.0[index], 0.45));
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_precedes_dim_and_selection_and_cursor_have_priority() {
+        let attrs = cell("31;44;7;2");
+        for theme in Theme::ALL {
+            let p = theme.terminal_palette();
+            let colors = resolve_cell_colors(&attrs, &p, false, false);
+            assert_eq!(colors.bg, p.colors.0[1]);
+            assert_eq!(colors.fg, colors.bg.interpolate(p.colors.0[4], 0.45));
+            let selected = resolve_cell_colors(&attrs, &p, true, false);
+            assert_eq!((selected.fg, selected.bg), (p.selection_fg, p.selection_bg));
+            for selected in [false, true] {
+                assert_eq!(
+                    resolve_cell_colors(&attrs, &p, selected, true).fg,
+                    p.cursor_fg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn underline_uses_its_own_style_color_and_resets() {
+        let red = SrgbaTuple::from((248, 113, 113));
+        for theme in Theme::ALL {
+            let p = theme.terminal_palette();
+            let style = |sgr| resolve_cell_colors(&cell(sgr), &p, false, false).underline;
+            let curly = style("4:3;58;2;248;113;113").unwrap();
+            assert!(curly.wavy);
+            assert_eq!(curly.color, Some(rgba_color(red)));
+            let indexed = style("4;58;5;214").unwrap();
+            assert!(!indexed.wavy);
+            assert_eq!(indexed.color, Some(rgba_color(p.colors.0[214])));
+            assert_eq!(
+                style("2;4;58;5;214").unwrap().color,
+                Some(rgba_color(p.background.interpolate(p.colors.0[214], 0.45)))
+            );
+            assert_eq!(style("4;58;5;214;59").unwrap().color, None);
+            assert!(style("4;58;5;214;24").is_none());
+            let hidden = cell("4:3;58;5;214;8");
+            for (selected, cursor, bg) in [
+                (false, false, p.background),
+                (true, false, p.selection_bg),
+                (false, true, p.cursor_bg),
+            ] {
+                let colors = resolve_cell_colors(&hidden, &p, selected, cursor);
+                assert_eq!(colors.underline.unwrap().color, Some(rgba_color(bg)));
+            }
+        }
+    }
+
+    #[test]
+    fn dark_themes_separate_gray_white_and_bright_white() {
+        for theme in [Theme::Ink, Theme::Navy] {
+            let p = theme.terminal_palette();
+            let brightness = |i: usize| {
+                let c = p.colors.0[i];
+                0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
+            };
+            assert!(brightness(8) + 0.3 < brightness(7));
+            assert!(brightness(7) + 0.12 < brightness(15));
+        }
+        for theme in Theme::ALL {
+            assert_eq!(
+                theme.terminal_palette().colors.0[16..],
+                ColorPalette::default().colors.0[16..]
+            );
+        }
     }
 }

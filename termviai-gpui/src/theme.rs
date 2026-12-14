@@ -212,18 +212,22 @@ impl Theme {
                 p.selection_fg = rgb(c.text);
                 p.scrollbar_thumb = rgb(c.muted);
                 p.split = rgb(c.line);
-                let ansi = if theme == Self::Light {
-                    [
+                let ansi = match theme {
+                    Self::Ink => [
+                        "#1c2029", c.red, c.green, c.amber, c.blue, c.purple, "#67d4dc", "#c8cfd9",
+                        "#5e6678", "#fca5a5", "#6ee7b7", "#fcd34d", "#a5ccff", "#c4b5fd",
+                        "#99e9f0", "#ffffff",
+                    ],
+                    Self::Navy => [
+                        "#111f30", c.red, c.green, c.amber, c.blue, c.purple, "#69dce3", "#c6d8ec",
+                        "#566a82", "#ffabb4", "#84f0ce", "#f9d478", "#add4ff", "#d0bafa",
+                        "#a0eef2", "#ffffff",
+                    ],
+                    Self::Light => [
                         "#303744", c.red, c.green, c.amber, c.blue, c.purple, "#197078", "#596375",
-                        "#687385", "#a62039", "#146044", "#755100", "#1d5390", "#6040ad",
+                        "#8a93a5", "#a62039", "#146044", "#755100", "#1d5390", "#6040ad",
                         "#145d65", "#1b2230",
-                    ]
-                } else {
-                    [
-                        "#242830", c.red, c.green, c.amber, c.blue, c.purple, "#79c8ce", c.text,
-                        "#8c96a8", "#ffabb4", "#9ce6c7", "#f0d99a", "#add4ff", "#d0bafa",
-                        "#a0e0e5", "#ffffff",
-                    ]
+                    ],
                 };
                 for (index, value) in ansi.iter().enumerate() {
                     p.colors.0[index] = rgb(value);
