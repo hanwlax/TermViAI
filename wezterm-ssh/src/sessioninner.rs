@@ -696,6 +696,22 @@ impl SessionInner {
             poll(&mut poll_array, Some(timeout)).context("poll")?;
             sleep_delay = sleep_delay.saturating_mul(2).min(MAX_IDLE_POLL_WAIT);
 
+            // With no channel, tick_io has no reader to advance libssh. A
+            // pending control packet or writable socket would then wake every
+            // poll until the next exec (e.g. between monitor samples).
+            #[cfg(feature = "libssh-rs")]
+            if poll_array[1].revents != 0 && self.channels.is_empty() && !awaiting_reply {
+                if let SessionWrap::LibSsh(peer) = &*sess {
+                    // libssh-rs exposes nonblocking packet processing through
+                    // channel polling. This is a local handle only: never call
+                    // open_session, request a PTY or send a command.
+                    peer.sess
+                        .new_channel()?
+                        .poll_timeout(false, Some(Duration::ZERO))
+                        .context("Processing idle SSH transport events")?;
+                }
+            }
+
             for (idx, poll) in poll_array.iter().enumerate() {
                 if poll.revents != 0 {
                     sleep_delay = Duration::from_millis(100);
