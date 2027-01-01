@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::{
-    Disableable, Sizable,
+    Disableable,
     button::{Button, ButtonVariants},
     menu::{DropdownMenu, PopupMenuItem},
 };
@@ -23,6 +23,24 @@ struct Edit {
     error: String,
 }
 
+#[cfg(all(feature = "ux-audit", target_os = "macos"))]
+impl Editor {
+    pub(super) fn fixture(&mut self, conflict: bool) {
+        let mut e = Edit::new(
+            &ROWS
+                .iter()
+                .find(|r| r.title == "Split right")
+                .unwrap_or(&ROWS[0])
+                .slots[0],
+        );
+        e.recording = !conflict;
+        if conflict {
+            e.pending = Some("ctrl-shift-e".into());
+            e.error = "Ctrl + Shift + E is already assigned to Split down.".into();
+        }
+        self.edit = Some(e);
+    }
+}
 impl Edit {
     fn new(slot: &'static Slot) -> Self {
         Self {
@@ -185,37 +203,49 @@ impl AppView {
         let header = self
             .tool_header(window)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new("shortcut-back")
-                            .ghost()
-                            .small()
-                            .label("Settings")
-                            .on_click(cx.listener(|s, _, w, cx| s.leave_shortcuts(w, cx))),
-                    )
-                    .child(Icon::new(IconName::ChevronRight).size(px(14.)))
-                    .child(self.muted("Keyboard shortcuts")),
+                self.page_title(
+                    "Keyboard shortcuts",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            self.ghost_button("shortcuts-cancel", "Cancel")
+                                .on_click(cx.listener(|s, _, w, cx| s.leave_shortcuts(w, cx))),
+                        )
+                        .child(
+                            Button::new("shortcuts-save")
+                                .primary()
+                                .w(px(111.))
+                                .h(px(36.))
+                                .px_2()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("Save changes"),
+                                )
+                                .disabled(!changed || editor.edit.is_some())
+                                .on_click(cx.listener(|s, _, _, cx| s.save_shortcuts(cx))),
+                        ),
+                ),
             )
-            .child(self.title("Keyboard shortcuts"))
             .child(
                 div()
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(10.))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&editor.search)
-                                .prefix(Icon::new(IconName::Search).size(px(15.))),
+                                .min_h(px(38.))
+                                .rounded(px(8.))
+                                .prefix(Icon::new(IconName::Search).size(px(18.))),
                         ),
                     )
                     .child(
-                        Button::new("shortcuts-reset")
-                            .icon(IconName::Undo2)
-                            .label("Restore defaults")
+                        self.toolbar_button("shortcuts-reset", "Restore defaults", IconName::Undo2)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(e) = s.editor_mut() {
                                     e.draft = ShortcutMap::default();
@@ -226,24 +256,10 @@ impl AppView {
                             })),
                     ),
             );
-        let mut body = self
-            .tool_content(window)
-            .flex_row()
-            .flex_wrap()
-            .items_start();
+        let mut body = self.tool_content(window).pt(px(2.)).gap(px(24.));
         let mut found = false;
-        for (section, icon) in [
-            ("Navigation", "termviai/layers.svg"),
-            ("Terminal panes", "icons/square-terminal.svg"),
-            ("Terminal clipboard", "termviai/clipboard.svg"),
-        ] {
-            let mut rows = div()
-                .w_full()
-                .rounded_lg()
-                .border_1()
-                .border_color(self.c(self.col().line))
-                .bg(self.c(self.col().card))
-                .overflow_hidden();
+        for section in ["Navigation", "Terminal panes", "Terminal clipboard"] {
+            let mut rows = div().w_full().flex().flex_col();
             let mut count = 0;
             for row in ROWS.iter().filter(|r| r.section == section) {
                 if !search_text(row.title).contains(&query)
@@ -255,44 +271,31 @@ impl AppView {
                 {
                     continue;
                 }
-                let mut item = div()
+                let item = div()
+                    .w_full()
+                    .flex_shrink_0()
                     .when(count > 0, |d| {
                         d.border_t_1().border_color(self.c(self.col().line))
                     })
                     .child(self.shortcut_row(row, editor, cx));
-                if let Some(edit) = &editor.edit
-                    && row.slots.iter().any(|s| s.id == edit.slot.id)
-                {
-                    item = item.child(self.shortcut_edit(row, editor, edit, cx));
-                }
+
                 rows = rows.child(item);
                 count += 1;
             }
             if count > 0 {
                 found = true;
                 let group = div()
+                    .w_full()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(
-                                svg()
-                                    .path(icon)
-                                    .size(px(16.))
-                                    .text_color(self.c(self.col().muted)),
-                            )
-                            .child(self.section_label(section.to_uppercase())),
-                    )
+                    .gap_3()
+                    .child(self.section_title(section))
                     .child(rows);
                 body = body.child(if section == "Terminal clipboard" {
                     group.w_full().child(self.muted("Selecting terminal text copies it automatically. Right-click a terminal to paste. In other text fields, use Ctrl+C to copy."))
                 } else {
-                    group.flex_basis(px(434.)).flex_grow().min_w_0()
+                    group
                 });
             }
         }
@@ -304,32 +307,70 @@ impl AppView {
             ""
         };
         let body = body.when(!found, |d| d.child(self.muted("No matching shortcuts.")));
-        let footer = div()
-            .border_t_1()
-            .border_color(self.c(self.col().line))
-            .px(px(Self::tool_gutter(window)))
-            .py_2()
-            .flex_shrink_0()
-            .bg(self.c(self.col().side))
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_1().child(self.muted(status.to_owned())))
-            .child(
-                Button::new("shortcuts-cancel")
-                    .label("Cancel")
-                    .on_click(cx.listener(|s, _, w, cx| s.leave_shortcuts(w, cx))),
-            )
-            .child(
-                Button::new("shortcuts-save")
-                    .primary()
-                    .label("Save changes")
-                    .disabled(!changed || editor.edit.is_some())
-                    .on_click(cx.listener(|s, _, _, cx| s.save_shortcuts(cx))),
-            );
-        self.tool_page("shortcut-settings", header, body)
-            .child(footer)
-            .into_any_element()
+        self.tool_page(
+            "shortcut-settings",
+            header.when(!status.is_empty(), |d| {
+                d.child(self.muted(status.to_owned()))
+            }),
+            body,
+        )
+        .into_any_element()
+    }
+    pub(super) fn shortcut_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.drawer.as_ref()?.shortcut_editor.as_ref()?;
+        let edit = editor.edit.as_ref()?;
+        let row = ROWS
+            .iter()
+            .find(|r| r.slots.iter().any(|s| s.id == edit.slot.id))?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .id("shortcut-overlay")
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(self.theme.scrim())
+                .child(
+                    div()
+                        .w(px(420.))
+                        .pt(px(18.))
+                        .px(px(24.))
+                        .rounded(px(style::DIALOG_RADIUS))
+                        .border_1()
+                        .border_color(self.c(self.col().line))
+                        .bg(self.c(self.col().elevated))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .child(self.dialog_title(row.title))
+                                .child(self.close("close-shortcut-modal").size(px(28.)).on_click(
+                                    cx.listener(|s, _, w, cx| {
+                                        if let Some(editor) = s.editor_mut() {
+                                            editor.edit = None;
+                                            editor.search.focus_handle(cx).focus(w);
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(self.shortcut_edit(row, editor, edit, cx))
+                        .when(!editor.status.is_empty(), |d| {
+                            d.child(
+                                self.muted(editor.status.clone())
+                                    .text_color(self.c(self.col().red)),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn shortcut_row(
@@ -359,7 +400,7 @@ impl AppView {
             .group(first.id)
             .focusable()
             .tab_stop(true)
-            .min_h(px(44.))
+            .min_h(px(49.))
             .px_4()
             .py_2()
             .cursor_pointer()
@@ -372,27 +413,17 @@ impl AppView {
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0().child(row.title))
-            .children(tokens.into_iter().map(|key| {
-                div()
-                    .text_size(px(12.))
-                    .px_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(self.c(self.col().line))
-                    .bg(self.c(self.col().field))
-                    .font_family("JetBrains Mono")
-                    .text_size(px(11.5))
-                    .border_color(self.c(self.col().border_strong))
-                    .child(key)
-            }))
             .child(
-                svg()
-                    .path("termviai/pencil.svg")
-                    .size(px(15.))
-                    .text_color(self.c(self.col().muted))
-                    .when(!selected, |d| {
-                        d.opacity(0.).group_hover(first.id, |d| d.opacity(1.))
-                    }),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .children(tokens.into_iter().map(|key| self.keycap(key))),
+            )
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .size(px(16.))
+                    .text_color(self.theme.secondary()),
             )
             .when(selected, |b| b.bg(self.c(self.col().hover)))
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -456,11 +487,10 @@ impl AppView {
         };
         let can_apply = edit.pending.is_some() && edit.error.is_empty() && !edit.recording;
         div()
-            .bg(self.c(self.col().side))
-            .p_3()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(12.))
             .child(
                 div()
                     .flex()
@@ -470,11 +500,29 @@ impl AppView {
                     .when(row.slots.len() > 1, |d| d.child(target))
                     .child(
                         div()
+                            .w_full()
                             .track_focus(&editor.recorder)
                             .key_context("TermViAIShortcutRecorder")
                             .child(
                                 Button::new("record-shortcut")
-                                    .label(label)
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .px_3()
+                                    .h(px(48.))
+                                    .border_1()
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .border_color(self.c(self.col().border_strong))
+                                    .bg(self.c(self.col().code_bg))
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(px(13.))
+                                            .w(px(344.))
+                                            .truncate()
+                                            .child(label),
+                                    )
                                     .when(edit.recording, |b| {
                                         b.border_color(self.c(self.col().accent))
                                     })
@@ -490,10 +538,48 @@ impl AppView {
                                         cx.notify();
                                     })),
                             ),
+                    ),
+            )
+            .child(if edit.error.is_empty() {
+                self.muted(note.to_owned())
+            } else {
+                self.info_line(note.to_owned(), self.c(self.col().red))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .mt(px(16.))
+                    .mx(px(-24.))
+                    .px(px(24.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(self.c(self.col().line))
+                    .child(
+                        self.ghost_button("cancel-shortcut", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(e) = s.editor_mut() {
+                                    e.edit = None;
+                                    e.search.focus_handle(cx).focus(w);
+                                }
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("apply-shortcut")
-                            .label("Apply")
+                            .primary()
+                            .w(px(64.))
+                            .h(px(36.))
+                            .text_size(px(13.))
+                            .px_2()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Apply"),
+                            )
                             .disabled(!can_apply)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if let Some(e) = s.editor_mut()
@@ -511,24 +597,7 @@ impl AppView {
                                 }
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        Button::new("cancel-shortcut")
-                            .label("Cancel")
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if let Some(e) = s.editor_mut() {
-                                    e.edit = None;
-                                    e.search.focus_handle(cx).focus(w);
-                                }
-                                cx.notify();
-                            })),
                     ),
-            )
-            .child(
-                self.muted(note.to_owned())
-                    .when(!edit.error.is_empty(), |d| {
-                        d.text_color(self.c(self.col().red))
-                    }),
             )
     }
 }

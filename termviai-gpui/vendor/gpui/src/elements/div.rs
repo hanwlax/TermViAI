@@ -1796,6 +1796,11 @@ impl Interactivity {
 
                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
 
+                #[cfg(feature = "visual-test")]
+                if let Some(id) = &self.element_id {
+                    Window::record_test_control("id", id, bounds);
+                }
+
                 #[cfg(any(feature = "test-support", test))]
                 if let Some(debug_selector) = &self.debug_selector {
                     window

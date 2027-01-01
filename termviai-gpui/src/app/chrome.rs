@@ -48,7 +48,13 @@ fn titlebar_drag_area(id: &'static str) -> Stateful<Div> {
         window.prevent_default();
         cx.stop_propagation();
     });
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return area.on_mouse_down(MouseButton::Left, |event, window, _| {
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        }
+    });
+    #[cfg(not(any(windows, target_os = "macos")))]
     area.window_control_area(WindowControlArea::Drag)
 }
 
@@ -137,6 +143,22 @@ enum MenuAction {
     Reconnect(usize),
     Close(usize),
 }
+impl MenuAction {
+    fn destructive(&self) -> bool {
+        matches!(
+            self,
+            Self::DeleteService(_)
+                | Self::DeleteHost(_)
+                | Self::DeleteGroup(_)
+                | Self::RemoveSaved(_)
+                | Self::RemoveGroupTemplate(_)
+                | Self::CloseTabGroup(_)
+                | Self::MonitorRemove(_)
+                | Self::Close(_)
+                | Self::EndRemote(_)
+        )
+    }
+}
 #[derive(Clone)]
 struct TabGroupDrag {
     owner: EntityId,
@@ -161,14 +183,17 @@ impl Render for TabGroupDrag {
 
 impl AppView {
     pub(super) fn sidebar_width(&self) -> f32 {
-        if self.sidebar { 204. } else { 52. }
+        if self.sidebar { style::SIDEBAR } else { 0. }
     }
 
     pub(super) fn brand_width(&self) -> f32 {
-        // The top bar starts with 8px padding and a 4px gap after the brand.
-        self.sidebar_width() - 12.
+        let reserve = if cfg!(target_os = "macos") { 116. } else { 36. };
+        if self.sidebar {
+            style::SIDEBAR - 8. + if cfg!(target_os = "macos") { 32. } else { 0. }
+        } else {
+            reserve
+        }
     }
-
     fn settings_open(&self) -> bool {
         self.drawer
             .as_ref()
@@ -214,18 +239,6 @@ impl AppView {
             }));
         for t in self.group_tabs() {
             let id = t.id;
-            if let Some(f) = self
-                .drawer
-                .as_ref()
-                .filter(|f| matches!(f.kind,FormKind::Rename(t) if t==id))
-            {
-                tabs = tabs.child(
-                    self.name_editor(f, cx)
-                        .w(px(tab_strip::TAB_WIDTH))
-                        .flex_shrink_0(),
-                );
-                continue;
-            }
             let active = self.page == Page::Terminal(id) && !self.settings_open();
             let all =
                 t.broadcast.enabled() && t.broadcast.member_count() == t.broadcast.pane_count();
@@ -242,35 +255,45 @@ impl AppView {
                     .on_mouse_down(MouseButton::Left, preserve_input_focus)
                     .group("tab")
                     .relative()
-                    .h(px(28.))
+                    .h(px(34.))
+                    .text_size(px(13.))
                     .w(px(tab_strip::TAB_WIDTH))
-                    .px_2()
+                    .pl(px(10.))
+                    .pr_1()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .rounded(px(6.))
+                    .gap(px(3.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(transparent_black())
                     .text_color(self.c(self.col().muted))
                     .cursor_pointer()
                     .when(active, |d| {
-                        d.bg(self.c(self.col().card))
-                            .border_color(self.c(self.col().border_strong))
+                        d.bg(self.selection())
+                            .border_color(self.c(self.col().accent).opacity(0.16))
                             .text_color(self.c(self.col().text))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
-                    .child(
-                        Icon::new(if t.layout.panes().len() > 1 {
-                            IconName::LayoutDashboard
-                        } else {
-                            IconName::SquareTerminal
-                        })
-                        .size(px(15.)),
+                    .when_else(
+                        t.layout.panes().len() == 1
+                            && self
+                                .panes
+                                .get(&t.layout.panes()[0])
+                                .is_some_and(|p| p.host.is_none())
+                            && status == PaneStatus::Online,
+                        |d| d.child(Icon::new(IconName::SquareTerminal).size(px(16.))),
+                        |d| d.child(self.status_dot(self.status_color(status))),
                     )
-                    .child(self.status_dot(self.status_color(status)))
-                    .child(Self::marquee_label(id, t.name.clone(), self.hovered_tab))
+                    .child(
+                        div()
+                            .ml_1()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .child(Self::marquee_label(id, t.name.clone(), self.hovered_tab)),
+                    )
                     .on_hover(cx.listener(move |s, hover, _, cx| {
                         if *hover {
                             s.hovered_tab = Some((id, Instant::now()));
@@ -284,7 +307,7 @@ impl AppView {
                             div()
                                 .id(("tab-bc", id))
                                 .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                                .size(px(26.))
+                                .size(px(24.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -324,18 +347,30 @@ impl AppView {
                     })
                     .child(
                         self.icon(("tab-menu", id), IconName::Ellipsis)
+                            .size(px(24.))
+                            .absolute()
+                            .right(px(if status == PaneStatus::Offline {
+                                61.
+                            } else {
+                                32.
+                            } + if t.layout.panes().len() > 1 { 28. } else { 0. }))
+                            .bg(self.c(self.col().top))
+                            .opacity(0.)
+                            .group_hover("tab", |d| d.opacity(1.))
                             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 s.menu = Some((MenuKind::Tab(id), e.position()));
                                 cx.notify();
                             })),
                     )
-                    .child(self.close(("tab-close", id)).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            cx.stop_propagation();
-                            s.request_close(Scope::Tab(id), w, cx);
-                        },
-                    )))
+                    .child(
+                        self.close(("tab-close", id))
+                            .size(px(24.))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                cx.stop_propagation();
+                                s.request_close(Scope::Tab(id), w, cx);
+                            })),
+                    )
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         s.activate_tab(Page::Terminal(id), w, cx);
                         if e.click_count() == 2 {
@@ -398,24 +433,28 @@ impl AppView {
                     .id("new-tab-title")
                     .w(px(tab_strip::TAB_WIDTH))
                     .flex_shrink_0()
-                    .h(px(28.))
-                    .px_3()
+                    .h(px(34.))
+                    .text_size(px(13.))
+                    .pl(px(10.))
+                    .pr_1()
                     .flex()
                     .gap_3()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(transparent_black())
                     .text_color(self.c(self.col().muted))
                     .when(self.page == Page::NewTab && !self.settings_open(), |d| {
-                        d.bg(self.c(self.col().card))
-                            .border_color(self.c(self.col().border_strong))
+                        d.bg(self.selection())
+                            .border_color(self.c(self.col().accent).opacity(0.16))
                             .text_color(self.c(self.col().text))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                     })
                     .hover(|d| d.bg(self.c(self.col().hover)))
                     .cursor_pointer()
                     .on_click(cx.listener(|s, _, w, cx| s.activate_tab(Page::NewTab, w, cx)))
+                    .gap_2()
+                    .child(Icon::new(IconName::Plus).size(px(15.)))
                     .child(div().flex_1().min_w_0().truncate().child("New Tab"))
                     .child(
                         self.close("close-new-tab")
@@ -463,23 +502,52 @@ impl AppView {
                 )
             });
         div()
-            .h(px(38.))
+            .h(px(style::BAR))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_1()
             .pl_2()
-            .bg(self.c(self.col().top))
+            .bg(self.titlebar_fill())
+            .when(cfg!(target_os = "macos"), |d| d.pr_2())
             .border_b_1()
             .border_color(self.c(self.col().line))
             .child(
                 div()
                     .w(px(self.brand_width()))
+                    .pl(px(if cfg!(target_os = "macos") { 88. } else { 8. }))
                     .h_full()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when(self.sidebar, |d| {
+                        d.child(
+                            titlebar_drag_area("brand-drag")
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(
+                                    div()
+                                        .size(px(28.))
+                                        .rounded(px(8.))
+                                        .bg(self.c(self.col().soft))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .path("termviai/prompt.svg")
+                                                .size(px(20.))
+                                                .text_color(self.c(self.col().accent)),
+                                        ),
+                                )
+                                .child("TermViAI"),
+                        )
+                    })
                     .child(
                         self.icon("sidebar-toggle", IconName::PanelLeft)
                             .on_mouse_down(MouseButton::Left, preserve_input_focus)
@@ -487,17 +555,7 @@ impl AppView {
                                 s.sidebar = !s.sidebar;
                                 cx.notify();
                             })),
-                    )
-                    .when(self.sidebar, |d| {
-                        d.child(
-                            titlebar_drag_area("brand-drag")
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("TermViAI"),
-                        )
-                    }),
+                    ),
             )
             .child(rail)
             .child(
@@ -511,39 +569,6 @@ impl AppView {
                         s.open_new_tab(w, cx);
                     })),
             )
-            .when(metrics.overflow, |d| {
-                d.child(
-                    div()
-                        .id("all-tabs-toggle")
-                        .w(px(56.))
-                        .h(px(30.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_size(px(11.))
-                        .text_color(self.c(self.col().muted))
-                        .when(self.tab_picker, |d| {
-                            d.bg(self.c(self.col().soft))
-                                .text_color(self.c(self.col().accent))
-                        })
-                        .hover(|d| d.bg(self.c(self.col().icon_hover)))
-                        .child(
-                            svg()
-                                .path("termviai/list-filter.svg")
-                                .size(px(16.))
-                                .text_color(self.c(self.col().muted)),
-                        )
-                        .child(
-                            (self.group_tabs().count() + usize::from(self.new_tab_open()))
-                                .to_string(),
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.toggle_tab_picker(w, cx))),
-                )
-            })
             .child(
                 titlebar_drag_area("titlebar-drag")
                     .flex_1()
@@ -587,7 +612,34 @@ impl AppView {
                         },
                     ),
             )
-            .child(self.window_controls(window))
+            .child(
+                div()
+                    .id("all-tabs-toggle")
+                    .w(px(if metrics.overflow { 56. } else { 28. }))
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(self.theme.secondary())
+                    .when(self.tab_picker, |d| d.bg(self.selection()))
+                    .hover(|d| d.bg(self.c(self.col().icon_hover)))
+                    .child(Icon::new(IconName::ChevronDown).size(px(16.)))
+                    .when(metrics.overflow, |d| {
+                        d.child(
+                            (self.group_tabs().count() + usize::from(self.new_tab_open()))
+                                .to_string(),
+                        )
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| s.toggle_tab_picker(w, cx))),
+            )
+            .when(!cfg!(target_os = "macos"), |d| {
+                d.child(self.window_controls(window))
+            })
             .into_any_element()
     }
     fn window_controls(&self, window: &Window) -> impl IntoElement {
@@ -619,7 +671,7 @@ impl AppView {
                 div()
                     .id(id)
                     .group("window-control")
-                    .w(px(42.))
+                    .w(px(46.))
                     .h_full()
                     .flex_shrink_0()
                     .flex()
@@ -627,10 +679,10 @@ impl AppView {
                     .justify_center()
                     .text_color(self.c(self.col().muted))
                     .when(cfg!(not(windows)), |d| d.window_control_area(area))
-                    .on_click(move |_, window, cx| {
+                    .on_click(move |_, _window, cx| {
                         cx.stop_propagation();
                         #[cfg(windows)]
-                        activate_window_control(area, window);
+                        activate_window_control(area, _window);
                     })
                     .hover(|s| {
                         if close {
@@ -786,19 +838,25 @@ impl AppView {
         .h(px(16.))
     }
 
-    fn sidebar_view(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar_view(&self, w: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if !self.sidebar {
+            return div().w_0().into_any_element();
+        }
+        let compact = f32::from(w.viewport_size().height) - style::BAR <= 560.;
+        let row_h = if compact { 32. } else { 38. };
+        let gap = if compact { 2. } else { 4. };
         let accent = self.c(self.col().accent);
         let marker = || {
             div()
                 .absolute()
                 .left_0()
-                .top(px(8.))
-                .w(px(2.))
-                .h(px(16.))
+                .top(px(3.))
+                .bottom(px(3.))
+                .w(px(3.))
                 .rounded_full()
                 .bg(accent)
         };
-        let soft = self.c(self.col().soft);
+        let soft = self.selection();
         let terminal_page = matches!(
             self.page,
             Page::Terminal(_) | Page::NewTab | Page::EmptyTabGroup
@@ -812,13 +870,6 @@ impl AppView {
             .flex()
             .flex_col()
             .children(self.tab_groups.iter().enumerate().map(|(id, group)| {
-                if let Some(f) = self
-                    .drawer
-                    .as_ref()
-                    .filter(|f| matches!(f.kind,FormKind::RenameTabGroup(g) if g==id))
-                {
-                    return self.name_editor(f, cx).into_any_element();
-                }
                 let name = group.name.clone();
                 let owner = cx.entity();
                 let owner_id = owner.entity_id();
@@ -834,44 +885,56 @@ impl AppView {
                 let row = div()
                     .id(("tab-group", id))
                     .relative()
-                    .h(px(34.))
+                    .h(px(row_h))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .when_else(self.sidebar, |d| d.pl(px(10.)).pr_2(), |d| d.px_1())
+                    .gap(px(11.))
+                    .when_else(self.sidebar, |d| d.px(px(10.)), |d| d.px_1())
                     .rounded_md()
                     .border_1()
                     .border_color(transparent_black())
                     .cursor_pointer()
-                    .when(terminal_page && self.active_tab_group == id, |d| {
-                        d.bg(soft).text_color(accent).child(marker())
-                    })
-                    .hover(|d| d.bg(self.c(self.col().hover)))
-                    .when(!self.sidebar, |d| {
-                        d.child(
-                            div()
-                                .size(px(22.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .bg(self.c(self.col().hover))
+                    .when(
+                        terminal_page && !self.settings_open() && self.active_tab_group == id,
+                        |d| {
+                            d.bg(soft)
                                 .text_color(accent)
-                                .text_size(px(11.))
-                                .child(
-                                    name.chars()
-                                        .next()
-                                        .unwrap_or_default()
-                                        .to_uppercase()
-                                        .to_string(),
-                                ),
-                        )
-                    })
+                                .font_weight(FontWeight::MEDIUM)
+                                .border_color(accent.opacity(0.15))
+                                .child(marker())
+                        },
+                    )
+                    .hover(|d| d.bg(self.c(self.col().hover)))
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .flex_shrink_0()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if self.active_tab_group == id {
+                                accent
+                            } else {
+                                self.theme.secondary()
+                            })
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(number.to_string()),
+                    )
                     .when(self.sidebar, |d| {
-                        d.child(Self::marquee_label(id, name, self.hovered_tab_group))
-                            .child(self.badge(count.to_string()).text_size(px(11.)))
+                        d.child(Self::marquee_label(
+                            id,
+                            if name == number.to_string() {
+                                format!("Group {number}")
+                            } else {
+                                name
+                            },
+                            self.hovered_tab_group,
+                        ))
+                        .child(self.badge(count.to_string()).text_size(px(11.)))
                     })
                     .on_hover(cx.listener(move |s, hover, _, cx| {
                         if *hover {
@@ -904,7 +967,7 @@ impl AppView {
                 div()
                     .relative()
                     .flex_shrink_0()
-                    .py(px(2.))
+                    .py(px(gap / 2.))
                     .child(row)
                     .when(cx.has_active_drag(), |d| {
                         d.child(self.group_insertion_zone(id, false, cx))
@@ -916,12 +979,15 @@ impl AppView {
             .w(px(self.sidebar_width()))
             .flex_shrink_0()
             .h_full()
-            .px_2()
-            .py_3()
+            .px(px(if compact { 10. } else { 12. }))
+            .py(px(if compact { 6. } else { 12. }))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(gap))
+            .text_color(self.theme.secondary())
+            .relative()
             .bg(self.c(self.col().side))
+            .child(self.rail_fill())
             .border_r_1()
             .border_color(self.c(self.col().line))
             .child(
@@ -929,6 +995,10 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .h(px(30.))
+                    .pl_3()
+                    .pr_2()
+                    .flex_shrink_0()
                     .when(self.sidebar, |d| d.child(self.section_label("TAB GROUPS")))
                     .child(
                         self.icon("add-tab-group", IconName::Plus)
@@ -961,7 +1031,18 @@ impl AppView {
                     .border_t_1()
                     .border_color(self.c(self.col().line))
                     .when(self.sidebar, |d| {
-                        d.pt_2().child(self.section_label("TOOLS"))
+                        d.mt(px(if compact { 3. } else { 8. }))
+                            .pt(px(if compact { 4. } else { 10. }))
+                            .flex()
+                            .flex_col()
+                            .gap(px(gap))
+                            .child(
+                                self.section_label("TOOLS")
+                                    .pl_3()
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center(),
+                            )
                     }),
             )
             .children(
@@ -981,40 +1062,83 @@ impl AppView {
                     div()
                         .id(("navigation", i))
                         .relative()
-                        .h(px(34.))
+                        .h(px(row_h))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .px_2()
+                        .gap(px(11.))
+                        .px(px(11.))
                         .rounded_md()
                         .cursor_pointer()
                         .when(self.page == page && !self.settings_open(), |d| {
-                            d.bg(self.c(self.col().soft))
+                            d.bg(soft)
                                 .child(marker())
                                 .text_color(self.c(self.col().accent))
                         })
                         .hover(|d| d.bg(self.c(self.col().hover)))
                         .child(
                             Icon::new(icon)
-                                .when(page == Page::Keychain, |i| i.path("termviai/key.svg"))
+                                .when_some(
+                                    match page {
+                                        Page::Hosts => Some("termviai/server.svg"),
+                                        Page::Keychain => Some("termviai/key.svg"),
+                                        Page::Forwarding => Some("termviai/waypoints.svg"),
+                                        Page::Monitor => Some("termviai/pulse.svg"),
+                                        Page::KnownHosts => Some("termviai/shield.svg"),
+                                        _ => None,
+                                    },
+                                    |i, path| i.path(path),
+                                )
                                 .size(px(18.)),
                         )
                         .when(self.sidebar, |d| d.child(label))
                         .on_click(cx.listener(move |s, _, w, cx| s.activate_tab(page, w, cx)))
                 }),
             )
-            .child(div().h(px(1.)).bg(self.c(self.col().line)))
+            .child(
+                div()
+                    .h(px(1.))
+                    .flex_shrink_0()
+                    .my(px(if compact { 3. } else { 7. }))
+                    .bg(self.c(self.col().line)),
+            )
+            .child(
+                div()
+                    .id("palette-nav")
+                    .flex()
+                    .items_center()
+                    .h(px(row_h))
+                    .pl(px(11.))
+                    .pr_2()
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(self.c(self.col().hover)))
+                    .child(
+                        svg()
+                            .path("termviai/prompt.svg")
+                            .size(px(18.))
+                            .flex_shrink_0()
+                            .mr(px(7.))
+                            .text_color(self.theme.secondary()),
+                    )
+                    .child("Commands")
+                    .child(div().flex_1())
+                    .children(self.palette_hint())
+                    .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                    .on_click(cx.listener(|s, _, w, cx| s.open_palette(w, cx))),
+            )
             .child(
                 div()
                     .id("settings-nav")
                     .relative()
-                    .h(px(34.))
+                    .h(px(row_h))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_2()
+                    .gap(px(11.))
+                    .px(px(11.))
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|d| d.bg(self.c(self.col().hover)))
@@ -1071,12 +1195,9 @@ impl AppView {
                         MenuAction::DeleteService(id.clone()),
                     ),
                 ];
-                if matches!(
-                    v.state,
-                    forwarding::State::WaitingForNetwork | forwarding::State::Retrying
-                ) {
+                if Self::can_retry_service(v) {
                     items.insert(
-                        0,
+                        2,
                         (
                             "Retry now",
                             IconName::Redo,
@@ -1424,10 +1545,30 @@ impl AppView {
                 items.push(("Close Tab".into(), IconName::Close, MenuAction::Close(*id)));
             }
         }
+        if matches!(kind, MenuKind::Pane(..) | MenuKind::Tab(_)) {
+            items.sort_by_key(|(_, _, action)| match action {
+                MenuAction::MoveTab(..) => 1,
+                action if action.destructive() => 2,
+                _ => 0,
+            });
+        }
         let interval_menu = matches!(kind, MenuKind::MonitorInterval);
-        let height = items.len() as f32 * 34. + 12. + if interval_menu { 64. } else { 0. };
-        let left = pos.x.min(w.viewport_size().width - px(225.)).max(px(0.));
-        let top = pos.y.min(w.viewport_size().height - px(height)).max(px(0.));
+        let separates_destructive = items.iter().any(|(_, _, action)| action.destructive());
+        let height = items.len() as f32 * 34.
+            + 14.
+            + if interval_menu {
+                42.
+            } else if separates_destructive {
+                5.
+            } else {
+                0.
+            };
+        let left = pos.x.min(w.viewport_size().width - px(248.)).max(px(8.));
+        let top = if pos.y + px(height + 13.) <= w.viewport_size().height {
+            pos.y
+        } else {
+            (pos.y - px(height + 5.)).max(px(8.))
+        };
         div()
             .absolute()
             .inset_0()
@@ -1448,21 +1589,21 @@ impl AppView {
             )
             .child(
                 div()
-                    .id("action-menu-panel").max_h_full().overflow_y_scroll()
+                    .id("action-menu-panel").max_h(w.viewport_size().height-px(16.)).overflow_y_scroll()
                     .occlude()
                     .absolute()
                     .left(left)
                     .top(top)
-                    .w(px(220.))
-                    .p_1()
-                    .rounded_lg()
-                    .bg(self.c(self.col().elevated))
+                    .w(px(240.)).text_size(px(14.))
+                    .p(px(6.))
+                    .rounded(px(12.))
+                    .bg(self.popup_fill())
                     .border_1()
                     .border_color(self.c(self.col().border_strong))
                     .shadow_lg()
                     .flex()
                     .flex_col()
-                    .when(interval_menu, |d| d.child(self.muted("Sampling interval").px_3().py_2()))
+                    .when(interval_menu, |d| d.child(self.muted("Sampling interval · All hosts").px_3().py_3()))
                     .children(
                         items
                             .into_iter()
@@ -1472,20 +1613,26 @@ impl AppView {
                                 let disabled = matches!(&action,MenuAction::Disabled) || matches!(&action, MenuAction::SaveTabGroup(id) if !self.group_has_terminals(*id));
                                 div()
                                     .id(("menu-action", i)).flex_shrink_0()
+                                    .when(action.destructive(),|d|d.mt(px(5.)))
                                     .h(px(34.))
                                     .px_3()
                                     .rounded_md()
                                     .flex()
                                     .items_center()
-                                    .gap_3()
+                                    .gap(px(10.))
                                     .when(disabled, |d| d.opacity(0.45))
-                                    .when(!disabled, |d| d.cursor_pointer().hover(|d| d.bg(self.c(self.col().icon_hover))))
-                                    .when(matches!(icon, IconName::Delete) || matches!(action, MenuAction::Close(_)), |d| d.border_t_1().border_color(self.c(self.col().line)).text_color(self.c(self.col().danger_text)).hover(|d| d.bg(self.c(self.col().danger_bg))))
-                                    .when(!interval_menu, |d| d.child(Icon::new(icon).when_some(match &action {
-                                        MenuAction::MonitorPause(id) => Some(super::monitor_view::sampling_icon(&self.monitor.entries[*id])),
-                                        MenuAction::AddKey => Some("termviai/key.svg"),
-                                        _ => None
-                                    }, |i,path| i.path(path)).size(px(15.))))
+                                    .when(!disabled, |d| d.cursor_pointer().hover(|d| d.bg(if action.destructive() {self.col().warning_fill()}else{self.c(self.col().icon_hover)})))
+                                    .when(action.destructive(), |d| d.border_t_1().border_color(self.c(self.col().line)).text_color(self.c(self.col().danger_text)))
+                                    .child(match &action {
+                                        action if action.destructive() => Icon::new(IconName::Delete).path("termviai/trash.svg"),
+                                        MenuAction::Rename(_) | MenuAction::RenameTabGroup(_) | MenuAction::RenameWorkspace(_) |
+                                        MenuAction::EditHost(_) | MenuAction::EditService(_) => Icon::new(IconName::Settings2).path("termviai/pencil.svg"),
+                                        MenuAction::MonitorInterval(_) => Icon::new(IconName::Info).path("termviai/clock.svg"),
+                                        MenuAction::Member(..) => Icon::new(IconName::Check).path("termviai/broadcast.svg"),
+                                        MenuAction::NewHost(_) | MenuAction::NewGroup(_) | MenuAction::Existing(_) | MenuAction::AddIdentity | MenuAction::AddKey => Icon::new(IconName::Plus),
+                                        MenuAction::Disabled | MenuAction::Duplicate(_) => Icon::new(icon),
+                                        _ => Icon::new(IconName::ChevronRight),
+                                    }.size(px(16.)))
                                     .when(selected, |d| d.bg(self.c(self.col().soft)).text_color(self.c(self.col().accent)))
                                     .child(label)
                                     .when(interval_menu, |d| d.child(div().flex_1()))
@@ -1527,18 +1674,14 @@ impl AppView {
                                             MenuAction::Detach(drag)=>{s.detach_pane(drag,cx);s.focus_active_tab(w,cx);}
                                             MenuAction::Member(tab,pane)=>s.member(*tab,*pane,cx),
                                             MenuAction::EditService(rule)=>s.open_form(FormKind::Forward(Some(rule.clone())),w,cx),
-                                            MenuAction::RetryService(id) => {
-                                                s.reload_host_store(w, cx);
-                                                let result = forwarding::manager().lock().unwrap().retry_waiting(id, &s.store);
-                                                s.notify_error(result, cx);
-                                            }
-                                            MenuAction::ServiceDetails(id)=>s.forward_detail=Some(id.clone()),
+                                            MenuAction::RetryService(id) => s.retry_service(id,w,cx),
+                                            MenuAction::ServiceDetails(id)=>{s.focus.focus(w);s.forward_detail=Some(id.clone())},
                                             MenuAction::DeleteService(id)=>s.confirm=Some(Confirm::Forward(id.clone())),
                                             MenuAction::AddKey => s.open_form(FormKind::Key(None), w, cx),
                                             MenuAction::AddIdentity => s.open_form(FormKind::Identity(None), w, cx),
                                             MenuAction::MonitorPause(id) => s.toggle_monitor_sampling(*id, cx),
                                             MenuAction::MonitorReason(id) => {
-                                                s.monitor_reason = Some(*id);
+                                                s.focus.focus(w);s.monitor_reason = Some(*id);
                                             }
                                             MenuAction::MonitorRemove(id) => {
                                                 s.confirm = Some(Confirm::RemoveMonitor(*id));
@@ -1599,7 +1742,52 @@ impl AppView {
                                     })))
                             }),
                     )
-                    .when(interval_menu, |d| d.child(self.muted("Applies to all monitored hosts").px_3().py_2().border_t_1().border_color(self.c(self.col().line)))),
+                    ,
+            )
+            .into_any_element()
+    }
+    fn pending_close_view(&self, plan: &ClosePlan, cx: &mut Context<Self>) -> AnyElement {
+        // Dismiss only the progress indicator. The outstanding transport acknowledgement
+        // must still be handled by poll_closing, including timeout and failure paths.
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(self.theme.scrim())
+            .child(
+                div()
+                    .w(px(460.))
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(28.))
+                    .rounded(px(style::DIALOG_RADIUS))
+                    .bg(self.popup_fill())
+                    .border_1()
+                    .border_color(self.c(self.col().border_strong))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(self.dialog_title(plan.prompt().0))
+                            .child(self.close("hide-close-progress").size(px(28.)).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.show_close_progress = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(self.info_line(
+                        "Waiting for remote session to end…",
+                        self.c(self.col().blue),
+                    )),
             )
             .into_any_element()
     }
@@ -1607,90 +1795,150 @@ impl AppView {
         let Some(action) = &self.confirm else {
             return div().into_any_element();
         };
-        let (title, message, button) = match action {
-            Confirm::RemoveMonitor(_) => (
-                "Remove monitor",
-                "Remove this host from Monitor? Its saved Host and terminal connections are kept."
-                    .into(),
-                "Remove",
-            ),
-            Confirm::EndRemote(_, _) => (
+        let (title, target, message, button) = match action {
+            Confirm::Close(plan) => {
+                let (title, mut message, button) = plan.prompt();
+                let target = match plan.scope {
+                    Scope::Pane(id) => {
+                        if !plan.has_live() {
+                            message="Running work on this terminal may be interrupted. Other panes will stay connected.".into();
+                        }
+                        self.panes
+                            .get(&id)
+                            .and_then(|p| p.host.as_ref())
+                            .map_or_else(|| "Local terminal".into(), |h| h.label.clone())
+                    }
+                    Scope::Tab(id) => {
+                        if !plan.has_live() && self.page == Page::NewTab {
+                            message =
+                                "Running work may be interrupted. New Tab will stay open.".into();
+                        }
+                        self.tabs
+                            .iter()
+                            .find(|t| t.id == id)
+                            .map(|t| {
+                                let count = t.layout.panes().len();
+                                if count == 1 {
+                                    t.name.clone()
+                                } else {
+                                    format!("{} · {count} terminals", t.name)
+                                }
+                            })
+                            .unwrap_or_default()
+                    }
+                    Scope::Group(n) => self
+                        .tab_groups
+                        .iter()
+                        .enumerate()
+                        .find(|(_, g)| g.number == n)
+                        .map(|(i, g)| {
+                            let count = self.tabs.iter().filter(|t| t.group == i).count()
+                                + usize::from(g.new_tab_open);
+                            format!(
+                                "{} · {count} {}",
+                                g.name,
+                                if count == 1 { "tab" } else { "tabs" }
+                            )
+                        })
+                        .unwrap_or_default(),
+                };
+                (title, target, message, button)
+            }
+            Confirm::EndRemote(_, session) => (
                 "End remote session",
-                "Close the remote PTY? This can interrupt running work and cannot be undone."
-                    .into(),
+                session
+                    .host
+                    .as_ref()
+                    .map(|h| format!("{} · {}", h.label, Self::host_address(h)))
+                    .unwrap_or_default(),
+                "Closing the remote PTY can interrupt running work and cannot be undone.".into(),
                 "End session",
             ),
-            Confirm::Close(plan) => plan.prompt(),
             Confirm::Host(h) => (
                 "Delete Host",
-                format!(
-                    "Remove {} from Hosts? Open terminals will remain connected.",
-                    h.label
-                ),
+                h.label.clone(),
+                "Open terminals will remain connected.".into(),
                 "Delete",
             ),
             Confirm::Group(g) => (
                 "Delete Group",
-                format!(
-                    "Delete {}? Its hosts and child groups will move to the parent group.",
-                    g.name
-                ),
+                g.name.clone(),
+                "Hosts and child groups will move to the parent group.".into(),
                 "Delete",
             ),
             Confirm::Key(k) => (
                 "Delete Key",
-                format!(
-                    "Remove {} from Keychain? The key file will not be deleted.",
-                    k.label
-                ),
+                k.label.clone(),
+                "The key file will not be deleted.".into(),
                 "Delete",
             ),
             Confirm::Identity(i) => (
                 "Delete Identity",
-                format!("Remove {} from Keychain?", i.label),
+                i.label.clone(),
+                "Remove this identity from Keychain?".into(),
                 "Delete",
             ),
-            Confirm::Stop(id, p) => (
-                "End processes",
-                format!(
-                    "End {} NPU processes on {}? After 3 seconds, any listed process still using the NPU will be force stopped (SIGKILL).",
-                    p.len(),
-                    self.monitor
-                        .entries
-                        .get(*id)
-                        .map(|e| e.host.label.as_str())
-                        .unwrap_or("this host")
-                ),
-                "End processes",
-            ),
-            Confirm::Forward(_) => (
+            Confirm::Forward(id) => (
                 "Delete Service",
+                self.forwarding
+                    .iter()
+                    .find(|v| v.rule.id == *id)
+                    .map(|v| v.rule.name.clone())
+                    .unwrap_or_default(),
                 "Stop the tunnel and remove this service?".into(),
                 "Delete",
             ),
             Confirm::Quit => (
                 "Close TermViAI",
-                "Exit TermViAI? Persistent sessions will stay on the server. Other terminals will close.".into(),
+                "Exit TermViAI?".into(),
+                "Persistent sessions will stay on the server. Other terminals will close.".into(),
                 "Close",
             ),
+            Confirm::RemoveMonitor(id) => (
+                "Remove monitor",
+                self.monitor
+                    .entries
+                    .get(*id)
+                    .map(|e| e.host.label.clone())
+                    .unwrap_or_default(),
+                "Saved host and terminal connections are kept.".into(),
+                "Remove",
+            ),
+            Confirm::Stop(id, processes) => {
+                let name = self
+                    .monitor
+                    .entries
+                    .get(*id)
+                    .map(|e| e.host.label.as_str())
+                    .unwrap_or("Host");
+                let target = match processes.first() {
+                    Some(p) if processes.iter().all(|q| q.npu == p.npu) => {
+                        format!("{name} · NPU {}", p.npu)
+                    }
+                    _ => format!("{name} · {} processes", processes.len()),
+                };
+                ("End processes",target,"After 3 seconds, listed processes still using the NPU will be force stopped (SIGKILL).".into(),"End processes")
+            }
         };
         div()
             .id("confirm-overlay")
             .occlude()
             .absolute()
             .inset_0()
-            .bg(rgba(0x00000066))
+            .bg(self.theme.scrim())
             .flex()
             .items_center()
             .justify_center()
             .child(
                 div()
-                    .w(px(460.))
-                    .max_w(relative(0.95))
-                    .max_h(relative(0.8))
-                    .max_w(relative(0.9))
-                    .p_5()
-                    .rounded(px(12.))
+                    .w(px(if matches!(action, Confirm::Stop(..)) {
+                        540.
+                    } else {
+                        460.
+                    }))
+                    .max_h(relative(0.92))
+                    .pt(px(20.))
+                    .rounded(px(style::DIALOG_RADIUS))
                     .bg(self.c(self.col().elevated))
                     .border_1()
                     .border_color(self.c(self.col().border_strong))
@@ -1698,34 +1946,87 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(self.state_icon(IconName::TriangleAlert, true))
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .px(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(self.dialog_title(title))
+                            .child(self.close("dismiss-confirm").size(px(28.)).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.confirm = None;
+                                    cx.notify();
+                                }),
+                            )),
                     )
-                    .child(message)
+                    .child(
+                        div()
+                            .px(px(24.))
+                            .pt_1()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(self.tinted_icon(
+                                Icon::new(IconName::TriangleAlert),
+                                self.c(self.col().amber),
+                            ))
+                            .child(
+                                self.section_title(target.clone())
+                                    .min_w_0()
+                                    .truncate()
+                                    .id("confirm-target")
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| {
+                                            gpui_component::tooltip::Tooltip::new(target.clone())
+                                        })
+                                        .into()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(24.))
+                            .text_color(self.theme.secondary())
+                            .child(message),
+                    )
                     .when(matches!(action, Confirm::Stop(_, _)), |d| {
                         if let Confirm::Stop(_, processes) = action {
                             d.child(
                                 div()
                                     .id("stop-process-list")
-                                    .max_h(px(260.))
+                                    .mx(px(24.))
+                                    .max_h(px(226.))
+                                    .p_3()
+                                    .rounded(px(8.))
+                                    .bg(self.c(self.col().field))
+                                    .min_h_0()
                                     .relative()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scrollers["stop-process-list"])
                                     .vertical_scrollbar(&self.scrollers["stop-process-list"])
                                     .flex()
                                     .flex_col()
-                                    .gap_3()
+                                    .gap(px(18.))
                                     .children(processes.iter().map(|p| {
+                                        let command = if p.command.is_empty() {
+                                            p.name.clone()
+                                        } else if p.name.is_empty()
+                                            || p.command.split_whitespace().next()
+                                                == Some(p.name.as_str())
+                                        {
+                                            p.command.clone()
+                                        } else {
+                                            format!("{} · {}", p.name, p.command)
+                                        };
                                         div()
                                             .flex()
+                                            .flex_shrink_0()
                                             .flex_col()
-                                            .gap_1()
                                             .font_family("JetBrains Mono")
-                                            .child(format!("PID {} · {}", p.pid, p.name))
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .child(format!("PID {} · {}", p.pid, command))
                                             .child(self.muted(format!(
                                                 "Working directory: {}",
                                                 if p.cwd.is_empty() {
@@ -1745,7 +2046,12 @@ impl AppView {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .pt_2()
+                            .mt_2()
+                            .py(px(14.))
+                            .px(px(24.))
+                            .border_t_1()
+                            .border_color(self.c(self.col().line))
+                            .flex_wrap()
                             .child(self.ghost_button("cancel-confirm", "Cancel").on_click(
                                 cx.listener(|s, _, _, cx| {
                                     s.confirm = None;
@@ -1755,12 +2061,9 @@ impl AppView {
                             .when(
                                 matches!(action, Confirm::Close(plan) if plan.has_live()),
                                 |d| {
-                                    d.child(
-                                        self.ghost_button("keep-confirm", "Keep sessions")
-                                            .on_click(
-                                                cx.listener(|s, _, w, cx| s.keep_sessions(w, cx)),
-                                            ),
-                                    )
+                                    d.child(self.button("keep-confirm", "Keep sessions").on_click(
+                                        cx.listener(|s, _, w, cx| s.keep_sessions(w, cx)),
+                                    ))
                                 },
                             )
                             .when(!button.is_empty(), |d| {
@@ -1817,12 +2120,14 @@ impl Render for AppView {
             Page::NewTab => self.new_tab_page(w, cx),
             Page::EmptyTabGroup => self
                 .empty_state(
-                    IconName::SquareTerminal,
+                    IconName::GalleryVerticalEnd,
                     "No tabs in this group",
                     "Open a terminal or drag a tab from another group.",
                 )
+                .mt(px(28.))
                 .child(
-                    self.primary_button("open-group-terminal", "Open terminal")
+                    self.action_button("open-group-terminal", "Open terminal", IconName::Plus)
+                        .mt_3()
                         .on_click(cx.listener(|s, _, w, cx| s.open_new_tab(w, cx))),
                 )
                 .into_any_element(),
@@ -1838,12 +2143,42 @@ impl Render for AppView {
             .overflow_hidden()
             .bg(self.c(self.col().bg))
             .text_color(self.c(self.col().text))
-            .when(cfg!(windows), |d| d.font_family("Segoe UI"))
+            .font_family("Roboto")
+            .line_height(px(20.))
             .text_size(px(14.))
             .track_focus(&self.focus)
             .key_context("TermViAI")
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 let k = &e.keystroke;
+                if s.show_close_progress && !s.closing.is_empty() && s.confirm.is_none() {
+                    if k.key == "escape" {
+                        s.show_close_progress = false;
+                        cx.notify();
+                    }
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if s.drawer.is_none()
+                    && s.confirm.is_none()
+                    && s.menu.is_none()
+                    && s.palette.is_none()
+                    && ((s.page == Page::Forwarding
+                        && s.forward_detail
+                            .as_ref()
+                            .is_some_and(|id| s.forwarding.iter().any(|v| &v.rule.id == id)))
+                        || (s.page == Page::Monitor
+                            && s.monitor_reason
+                                .is_some_and(|id| id < s.monitor.entries.len())))
+                {
+                    if k.key == "escape" {
+                        s.forward_detail = None;
+                        s.monitor_reason = None;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if s.palette.is_some() {
                     if s.palette_key(e, w, cx) {
                         s.shortcut_keys_down.insert(k.key.clone());
@@ -2006,7 +2341,9 @@ impl Render for AppView {
                         cx.notify();
                         return;
                     }
-                    if s.drawer.is_some() {
+                    if let Some(form) = s.drawer.as_mut().filter(|f| f.credentials_expanded) {
+                        form.credentials_expanded = false;
+                    } else if s.drawer.is_some() {
                         s.close_form(w, cx);
                     }
                     s.clear_drag();
@@ -2042,7 +2379,7 @@ impl Render for AppView {
                     .min_h_0()
                     .min_w_0()
                     .flex()
-                    .child(self.sidebar_view(cx))
+                    .child(self.sidebar_view(w, cx))
                     .child(
                         div()
                             .flex_1()
@@ -2052,9 +2389,16 @@ impl Render for AppView {
                             .flex()
                             .flex_col()
                             .when(!self.settings_open(), |d| d.child(page))
-                            .child(self.drawer_view(w, cx)),
+                            .when(self.settings_open(), |d| d.child(self.drawer_view(w, cx))),
                     ),
             )
+            .when(!self.settings_open(), |d| {
+                d.children(self.connection_details(w, cx))
+            })
+            .children(self.shortcut_modal(cx))
+            .when(!self.settings_open() && self.drawer.is_some(), |d| {
+                d.child(self.drawer_view(w, cx))
+            })
             .when(!self.load_error.is_empty(), |d| {
                 d.child(self.notice("Saved data could not be loaded", self.load_error.clone()))
             })
@@ -2114,26 +2458,46 @@ impl Render for AppView {
                         .child(hint),
                 )
             })
-            .when_some(self.toast.as_ref(), |d, (_, msg)| {
+            .when_some(self.toast.as_ref(), |d, (_, msg, icon)| {
                 d.child(
                     div()
                         .absolute()
-                        .right(px(16.))
-                        .bottom(px(38.))
-                        .bg(self.c(self.col().elevated))
-                        .border_1()
-                        .border_color(self.c(self.col().border_strong))
-                        .rounded(px(8.))
-                        .shadow_md()
-                        .px_3()
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .child(msg.clone()),
+                        .bottom(px(24.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(relative(0.78))
+                                .px(px(19.))
+                                .py_3()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(self.c(self.col().border_strong))
+                                .bg(self.popup_fill())
+                                .shadow_md()
+                                .text_size(px(14.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(icon.clone())
+                                        .size(px(16.))
+                                        .text_color(self.c(self.col().blue)),
+                                )
+                                .child(div().min_w_0().child(msg.clone())),
+                        ),
                 )
             })
             .child(self.tab_picker_view(w, cx))
             .child(self.menu_view(w, cx))
             .child(self.confirm_view(cx))
             .child(self.palette_view(cx))
+            .when(self.show_close_progress && self.confirm.is_none(), |d| {
+                d.when_some(self.closing.last(), |d, (plan, _)| {
+                    d.child(self.pending_close_view(plan, cx))
+                })
+            })
     }
 }

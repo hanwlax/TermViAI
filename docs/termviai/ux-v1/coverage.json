@@ -1,0 +1,575 @@
+{
+  "enums": {
+    "Page": {
+      "Hosts": "hosts",
+      "Keychain": "keys",
+      "KnownHosts": "known",
+      "NewTab": "home",
+      "EmptyTabGroup": "blank",
+      "Terminal": "split",
+      "Monitor": "monitor",
+      "Forwarding": "ports"
+    },
+    "FormKind": {
+      "Host": "edit",
+      "Key": "key",
+      "Identity": "identity",
+      "Group": "addgroup",
+      "RenameTabGroup": "groupname",
+      "RenameWorkspace": "workname",
+      "Settings": "settings",
+      "Rename": "name",
+      "Existing": "existing",
+      "Monitor": "addmon",
+      "MonitorReplace": "replace",
+      "Forward": "service",
+      "Auth": "auth"
+    },
+    "MenuKind": {
+      "Remote": "remote",
+      "Pane": "panemenu",
+      "Saved": "savedmenu",
+      "SavedGroup": "templatemenu",
+      "AddCredential": "ka",
+      "Forward": "fm",
+      "Host": "hm",
+      "Group": "gm",
+      "Tab": "tabmenu",
+      "TabGroup": "groupmenu",
+      "AddHost": "ha",
+      "Monitor": "mm",
+      "MonitorInterval": "interval",
+      "MonitorGroup": "mg",
+      "MonitorSort": "sort"
+    },
+    "Confirm": {
+      "EndRemote": "endremote",
+      "Host": "delhost",
+      "Group": "delgroup",
+      "Key": "delkey",
+      "Identity": "delid",
+      "Close": "persist",
+      "Quit": "quit",
+      "Stop": "stop",
+      "Forward": "delservice",
+      "RemoveMonitor": "remove"
+    }
+  },
+  "scenes": [
+    {
+      "category": "连接与导航",
+      "id": "home",
+      "title": "新建标签"
+    },
+    {
+      "category": "连接与导航",
+      "id": "first",
+      "title": "首次启动"
+    },
+    {
+      "category": "连接与导航",
+      "id": "none",
+      "title": "搜索无匹配"
+    },
+    {
+      "category": "连接与导航",
+      "id": "blank",
+      "title": "空标签组"
+    },
+    {
+      "category": "连接与导航",
+      "id": "palette",
+      "title": "命令面板"
+    },
+    {
+      "category": "连接与导航",
+      "id": "tablist",
+      "title": "标签溢出"
+    },
+    {
+      "category": "连接与导航",
+      "id": "tabmenu",
+      "title": "标签菜单"
+    },
+    {
+      "category": "连接与导航",
+      "id": "groupmenu",
+      "title": "标签组菜单"
+    },
+    {
+      "category": "连接与导航",
+      "id": "savedmenu",
+      "title": "工作区菜单"
+    },
+    {
+      "category": "连接与导航",
+      "id": "templatemenu",
+      "title": "已存组菜单"
+    },
+    {
+      "category": "连接与导航",
+      "id": "name",
+      "title": "标签重命名"
+    },
+    {
+      "category": "连接与导航",
+      "id": "groupname",
+      "title": "标签组重命名"
+    },
+    {
+      "category": "连接与导航",
+      "id": "workname",
+      "title": "工作区重命名"
+    },
+    {
+      "category": "连接与导航",
+      "id": "recovery",
+      "title": "恢复异常"
+    },
+    {
+      "category": "终端与会话",
+      "id": "split",
+      "title": "多窗格"
+    },
+    {
+      "category": "终端与会话",
+      "id": "local",
+      "title": "本地终端"
+    },
+    {
+      "category": "终端与会话",
+      "id": "ssh",
+      "title": "远程终端"
+    },
+    {
+      "category": "终端与会话",
+      "id": "broadcast",
+      "title": "广播成员"
+    },
+    {
+      "category": "终端与会话",
+      "id": "zoom",
+      "title": "单窗格放大"
+    },
+    {
+      "category": "终端与会话",
+      "id": "drag",
+      "title": "拖放预览"
+    },
+    {
+      "category": "终端与会话",
+      "id": "find",
+      "title": "查找"
+    },
+    {
+      "category": "终端与会话",
+      "id": "message",
+      "title": "系统消息"
+    },
+    {
+      "category": "终端与会话",
+      "id": "error",
+      "title": "终端错误"
+    },
+    {
+      "category": "终端与会话",
+      "id": "panemenu",
+      "title": "窗格菜单"
+    },
+    {
+      "category": "终端与会话",
+      "id": "remote",
+      "title": "持久会话"
+    },
+    {
+      "category": "终端与会话",
+      "id": "busy",
+      "title": "会话占用"
+    },
+    {
+      "category": "终端与会话",
+      "id": "offline",
+      "title": "离线重连"
+    },
+    {
+      "category": "终端与会话",
+      "id": "background",
+      "title": "关闭后台标签"
+    },
+    {
+      "category": "终端与会话",
+      "id": "closegroup",
+      "title": "关闭标签组"
+    },
+    {
+      "category": "终端与会话",
+      "id": "closepane",
+      "title": "关闭单个窗格"
+    },
+    {
+      "category": "终端与会话",
+      "id": "waiting",
+      "title": "等待关闭"
+    },
+    {
+      "category": "终端与会话",
+      "id": "persist",
+      "title": "保留或结束"
+    },
+    {
+      "category": "终端与会话",
+      "id": "blocked",
+      "title": "离线会话关闭"
+    },
+    {
+      "category": "终端与会话",
+      "id": "endremote",
+      "title": "结束远端"
+    },
+    {
+      "category": "终端与会话",
+      "id": "quit",
+      "title": "退出应用"
+    },
+    {
+      "category": "连接与认证",
+      "id": "connecting",
+      "title": "分跳连接"
+    },
+    {
+      "category": "连接与认证",
+      "id": "trust",
+      "title": "首次信任"
+    },
+    {
+      "category": "连接与认证",
+      "id": "changed",
+      "title": "指纹变化"
+    },
+    {
+      "category": "连接与认证",
+      "id": "auth",
+      "title": "认证失败"
+    },
+    {
+      "category": "连接与认证",
+      "id": "challenge",
+      "title": "二次验证"
+    },
+    {
+      "category": "连接与认证",
+      "id": "failed",
+      "title": "连接错误与日志"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "hosts",
+      "title": "全部主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "folder",
+      "title": "子分组"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "multi",
+      "title": "多选"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "ha",
+      "title": "新增菜单"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "hm",
+      "title": "主机菜单"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "gm",
+      "title": "分组菜单"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "newhost",
+      "title": "添加主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "edit",
+      "title": "编辑主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "password",
+      "title": "密码认证"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "useid",
+      "title": "身份认证"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "invalid",
+      "title": "表单校验"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "chain",
+      "title": "主机链"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "hop",
+      "title": "添加跳板"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "addgroup",
+      "title": "新建分组"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "existing",
+      "title": "移入已有主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "delhost",
+      "title": "删除主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "delgroup",
+      "title": "删除分组"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "nohosts",
+      "title": "无主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "keys",
+      "title": "凭据库"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "ka",
+      "title": "添加凭据"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "key",
+      "title": "编辑私钥"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "identity",
+      "title": "编辑身份"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "delkey",
+      "title": "删除私钥引用"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "delid",
+      "title": "删除身份"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "nokeys",
+      "title": "无凭据"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "known",
+      "title": "已信任主机"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "noknown",
+      "title": "无记录"
+    },
+    {
+      "category": "主机与凭据",
+      "id": "knownerr",
+      "title": "读取失败"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "monitor",
+      "title": "卡片概览"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "table",
+      "title": "表格概览"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "inspector",
+      "title": "进程详情"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "preview",
+      "title": "进程预览"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "quick",
+      "title": "快速终端"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "mm",
+      "title": "监控菜单"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "interval",
+      "title": "采样周期"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "mg",
+      "title": "分组筛选"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "sort",
+      "title": "排序"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "addmon",
+      "title": "添加监控"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "replace",
+      "title": "替换主机"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "problem",
+      "title": "连接详情"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "paused",
+      "title": "暂停采样"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "stale",
+      "title": "样本失效"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "loading",
+      "title": "等待采样"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "nodevice",
+      "title": "无设备"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "stop",
+      "title": "结束进程"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "remove",
+      "title": "移除监控"
+    },
+    {
+      "category": "NPU 监控",
+      "id": "nomon",
+      "title": "无监控"
+    },
+    {
+      "category": "端口转发",
+      "id": "ports",
+      "title": "服务列表"
+    },
+    {
+      "category": "端口转发",
+      "id": "fm",
+      "title": "服务菜单"
+    },
+    {
+      "category": "端口转发",
+      "id": "service",
+      "title": "添加服务"
+    },
+    {
+      "category": "端口转发",
+      "id": "editservice",
+      "title": "编辑服务"
+    },
+    {
+      "category": "端口转发",
+      "id": "detail",
+      "title": "连接详情"
+    },
+    {
+      "category": "端口转发",
+      "id": "delservice",
+      "title": "删除服务"
+    },
+    {
+      "category": "端口转发",
+      "id": "lock",
+      "title": "独占锁冲突"
+    },
+    {
+      "category": "端口转发",
+      "id": "noports",
+      "title": "无服务"
+    },
+    {
+      "category": "偏好设置",
+      "id": "settings",
+      "title": "设置"
+    },
+    {
+      "category": "偏好设置",
+      "id": "shortcuts",
+      "title": "快捷键"
+    },
+    {
+      "category": "偏好设置",
+      "id": "record",
+      "title": "录制按键"
+    },
+    {
+      "category": "偏好设置",
+      "id": "conflict",
+      "title": "按键冲突"
+    },
+    {
+      "category": "布局检查",
+      "id": "manygroups",
+      "title": "标签组溢出"
+    },
+    {
+      "category": "布局检查",
+      "id": "onlykeys",
+      "title": "仅有密钥"
+    },
+    {
+      "category": "布局检查",
+      "id": "onlyids",
+      "title": "仅有身份"
+    }
+  ]
+}

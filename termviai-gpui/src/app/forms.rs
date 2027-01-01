@@ -1,9 +1,9 @@
 use super::*;
 use anyhow::{Context as _, ensure};
 use gpui_component::{
-    Disableable, Sizable,
+    Disableable,
     button::{Button, ButtonVariants},
-    radio::Radio,
+    switch::Switch,
 };
 fn picker_offers_host(
     kind: &FormKind,
@@ -153,6 +153,85 @@ impl AppView {
         }
         errors
     }
+    pub(super) fn picker_search(&self, f: &Form) -> impl IntoElement + use<> {
+        Input::new(&f.fields["search"])
+            .min_h(px(22.))
+            .max_h(px(22.))
+            .py_0()
+            .prefix(Icon::new(IconName::Search).size(px(18.)))
+            .rounded(px(8.))
+            .bg(self.c(self.col().field))
+    }
+
+    pub(super) fn host_choice(
+        &self,
+        id: impl Into<ElementId>,
+        host: &Host,
+        detail: String,
+        selected: bool,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(14.))
+            .py_2()
+            .border_t_1()
+            .border_color(self.c(self.col().line))
+            .bg(self.c(if selected {
+                self.col().soft
+            } else {
+                self.col().card
+            }))
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .hover(|d| d.bg(self.c(self.col().hover)))
+            .focus(|d| d.border_color(self.c(self.col().accent)))
+            .child(self.tinted_icon(
+                Icon::new(IconName::SquareTerminal).path("termviai/server.svg"),
+                self.c(self.col().accent),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(host.label.clone()),
+                    )
+                    .child(self.muted(detail).truncate()),
+            )
+            .when(selected, |d| {
+                d.child(
+                    Icon::new(IconName::Check)
+                        .size(px(16.))
+                        .text_color(self.c(self.col().accent)),
+                )
+            })
+    }
+    pub(super) fn picker_list(&self, height: f32) -> Stateful<Div> {
+        div()
+            .id("host-choices")
+            .w_full()
+            .max_h(px(height))
+            .flex_shrink_0()
+            .border_1()
+            .rounded(px(12.))
+            .border_color(self.c(self.col().line))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+    }
     fn grouped_host_picker(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
         let existing = matches!(f.kind, FormKind::Existing(_));
         let replacing = matches!(f.kind, FormKind::MonitorReplace(_));
@@ -161,15 +240,18 @@ impl AppView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(self.muted(if existing {
-                "Ungrouped hosts appear first. Selecting a host from another group moves it here."
-            } else if replacing {
-                "Replace this monitor's saved host reference."
-            } else {
-                "Choose from hosts not yet in Monitor."
-            }))
-            .child(self.field(f, "search", "Search hosts"));
+            .gap_4()
+            .when(existing || replacing, |d| {
+                d.child(self.info_line(
+                    if existing {
+                        "Selecting hosts moves them out of their current group."
+                    } else {
+                        "Only this monitor’s host reference will change."
+                    },
+                    self.c(self.col().blue),
+                ))
+            })
+            .child(div().id("host-picker-search").child(self.picker_search(f)));
         if self.store.hosts.is_empty() {
             body = body.child(
                 self.empty_state(
@@ -217,115 +299,66 @@ impl AppView {
                 )
             });
         }
-        let mut group = None;
+        let mut choices = self.picker_list(300.);
+        let has_choices = !available.is_empty();
         for (i, (path, h)) in available.into_iter().enumerate() {
-            if group.as_ref() != Some(&path) {
-                let heading = if path.is_empty() {
-                    "UNGROUPED".into()
-                } else {
-                    path.to_uppercase()
-                };
-                body = body.child(self.section_label(heading).mt_3());
-                group = Some(path);
-            }
             let host = h.clone();
             let selected = f.picker_selection_index(h).is_some();
-            body = body.child(
-                div()
-                    .id(("grouped-host-choice", i))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .focus(|d| d.border_color(self.c(self.col().accent)))
-                    .border_1()
-                    .border_color(self.c(if selected {
-                        self.col().accent
-                    } else {
-                        self.col().line
-                    }))
-                    .bg(self.c(if selected {
-                        self.col().soft
-                    } else {
-                        self.col().bg
-                    }))
-                    .hover(|d| d.bg(self.c(self.col().hover)))
-                    .child(
-                        div()
-                            .size(px(16.))
-                            .border_1()
-                            .rounded_sm()
-                            .border_color(self.c(if selected {
-                                self.col().accent
+            let group = if path.is_empty() { "Ungrouped" } else { &path };
+            choices = choices.child(
+                self.host_choice(
+                    ("grouped-host-choice", i),
+                    h,
+                    format!("{} · {group}", picker_endpoint(h)),
+                    selected,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let Some(f) = s.drawer.as_ref() else { return };
+                    if !s.store.hosts.contains(&host)
+                        || !picker_offers_host(&f.kind, &s.store, &s.monitor, &host)
+                    {
+                        return;
+                    }
+                    s.edit_form(
+                        None,
+                        |f| {
+                            if matches!(f.kind, FormKind::MonitorReplace(_)) {
+                                f.selected = vec![host.clone()];
+                            } else if let Some(i) = f.picker_selection_index(&host) {
+                                f.selected.remove(i);
                             } else {
-                                self.col().muted
-                            }))
-                            .flex_shrink_0()
-                            .when(selected, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(14.))
-                                        .text_color(self.c(self.col().accent)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(h.label.clone())
-                            .child(self.mono(picker_endpoint(h))),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let Some(f) = s.drawer.as_ref() else { return };
-                        if !s.store.hosts.contains(&host)
-                            || !picker_offers_host(&f.kind, &s.store, &s.monitor, &host)
-                        {
-                            return;
-                        }
-                        s.edit_form(
-                            None,
-                            |f| {
-                                if matches!(f.kind, FormKind::MonitorReplace(_)) {
-                                    f.selected = vec![host.clone()];
-                                } else if let Some(i) = f.picker_selection_index(&host) {
-                                    f.selected.remove(i);
-                                } else {
-                                    f.selected.push(host.clone());
-                                }
-                            },
-                            cx,
-                        );
-                    })),
+                                f.selected.push(host.clone());
+                            }
+                        },
+                        cx,
+                    );
+                })),
             );
+        }
+        if has_choices {
+            body = body.child(choices);
         }
         if !added.is_empty() {
             body = body.child(
-                div()
-                    .mt_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(self.c(self.col().line))
-                    .child(
-                        self.icon_label_button(
-                            "monitor-added-disclosure",
-                            format!("Already in Monitor · {}", added.len()),
-                            if f.show_added {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                        )
-                        .bg(self.c(self.col().bg))
-                        .border_0()
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.edit_form(None, |f| f.show_added = !f.show_added, cx)
-                        })),
-                    ),
+                div().flex().justify_center().child(
+                    self.icon_label_button(
+                        "monitor-added-disclosure",
+                        format!("Already in Monitor · {}", added.len()),
+                        if f.show_added {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        },
+                    )
+                    .bg(transparent_black())
+                    .w_full()
+                    .h(px(30.))
+                    .text_size(px(12.))
+                    .border_0()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.edit_form(None, |f| f.show_added = !f.show_added, cx)
+                    })),
+                ),
             );
             if f.show_added {
                 body = body.children(added.iter().map(|h| {
@@ -351,9 +384,6 @@ impl AppView {
                 }));
             }
         }
-        if replacing {
-            body = body.child(self.muted("Changes only this monitor's host reference. Saved hosts and terminal sessions stay unchanged.").mt_3());
-        }
         body.into_any_element()
     }
 
@@ -365,6 +395,7 @@ impl AppView {
             password_preview: None,
             mode: Authentication::Password,
             keychain: false,
+            credentials_expanded: false,
             key: String::new(),
             identity: String::new(),
             group: self.group.clone(),
@@ -440,11 +471,12 @@ impl AppView {
                         false,
                     ),
                     ("path", h.identity_file, "Private key path", false),
+                    ("search", String::new(), "Search hosts", false),
                 ];
             }
             FormKind::Auth(id) => {
                 let session = &self.panes[id].session;
-                f.auth_hop = session.auth.view().hop;
+                f.auth_hop = session.auth_view().hop;
                 let h = session.route.get(f.auth_hop).cloned().unwrap_or_default();
                 f.mode = h.authentication_mode();
                 fields = vec![
@@ -452,6 +484,7 @@ impl AppView {
                     ("password", String::new(), "Password", true),
                     ("key_user", h.key_username, "Username", false),
                     ("path", h.identity_file, "Private key path", false),
+                    ("search", String::new(), "Search hosts", false),
                 ];
                 f.key = h.key_label;
                 f.identity = h.identity_id;
@@ -693,33 +726,41 @@ impl AppView {
         checked: bool,
         set: fn(&mut Form, bool),
         cx: &mut Context<Self>,
-    ) -> Radio {
-        Radio::new(label)
-            .label(label)
-            .checked(checked)
+    ) -> Stateful<Div> {
+        div()
+            .id(label)
             .w_full()
-            .min_h(px(32.))
-            .flex_row_reverse()
+            .flex()
             .items_center()
-            .on_click(cx.listener(move |s, checked: &bool, _, cx| {
-                s.edit_form(None, |f| set(f, *checked), cx)
-            }))
+            .justify_between()
+            .min_h(px(52.))
+            .gap_2()
+            .cursor_pointer()
+            .child(div().flex_1().min_w_0().child(label))
+            .child(Switch::new(SharedString::from(format!("toggle-{label}"))).checked(checked))
+            .on_click(cx.listener(move |s, _, _, cx| s.edit_form(None, |f| set(f, !checked), cx)))
     }
-
-    fn settings_section(&self, title: &'static str) -> Div {
+    fn settings_section(&self, title: &'static str, body: Div) -> Div {
         div()
             .w_full()
-            .rounded_lg()
-            .border_1()
-            .border_color(self.c(self.col().line))
-            .bg(self.c(self.col().card))
-            .p_4()
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(self.section_title(title))
+            .child(body)
     }
-
+    fn settings_box(&self) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px_4()
+            .py_4()
+            .border_1()
+            .rounded(px(12.))
+            .border_color(self.c(self.col().line))
+            .bg(self.c(self.col().card))
+    }
     fn setting_number(
         &self,
         f: &Form,
@@ -746,7 +787,7 @@ impl AppView {
             let field = field.clone();
             Button::new(key_id)
                 .ghost()
-                .small()
+                .size(px(28.))
                 .icon(if increase {
                     IconName::Plus
                 } else {
@@ -764,24 +805,49 @@ impl AppView {
             .flex()
             .items_center()
             .flex_wrap()
+            .min_h(px(52.))
             .justify_between()
             .gap_2()
             .child(label)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(increment(false))
+                    .id(SharedString::from(format!("stepper-{key}")))
+                    .w(px(104.))
+                    .h(px(32.))
                     .child(
-                        div()
-                            .w(px(72.))
-                            .child(Input::new(field).bg(self.c(self.col().field))),
-                    )
-                    .child(increment(true)),
+                        Input::new(field)
+                            .rounded(px(8.))
+                            .bg(self.c(self.col().field))
+                            .prefix(increment(false))
+                            .suffix(increment(true))
+                            .gap_0()
+                            .py_0()
+                            .text_size(px(12.)),
+                    ),
             )
     }
 
+    // Keep the standard reveal-on-press gesture and mask again on an outside release.
+    pub(super) fn reveal_control(&self, field: &Entity<InputState>) -> Div {
+        let press = field.clone();
+        let release = field.clone();
+        let outside = field.clone();
+        div().w(px(28.)).flex_shrink_0().child(
+            self.icon("toggle-mask", IconName::Eye)
+                .relative()
+                .left(px(1.))
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                    w.prevent_default();
+                    press.update(cx, |s, cx| s.set_masked(false, w, cx));
+                })
+                .on_mouse_up(MouseButton::Left, move |_, w, cx| {
+                    release.update(cx, |s, cx| s.set_masked(true, w, cx))
+                })
+                .on_mouse_up_out(MouseButton::Left, move |_, w, cx| {
+                    outside.update(cx, |s, cx| s.set_masked(true, w, cx))
+                }),
+        )
+    }
     fn field(&self, f: &Form, key: &str, label: &str) -> AnyElement {
         let Some(input) = f.fields.get(key) else {
             return div().into_any_element();
@@ -791,7 +857,7 @@ impl AppView {
                 matches!(key, "address" | "port" | "local" | "remote" | "path"),
                 |i| i.font_family("JetBrains Mono"),
             )
-            .when(key == "password", |i| i.mask_toggle());
+            .when(key == "password", |i| i.suffix(self.reveal_control(input)));
         self.labeled_input(f, key, label, input)
     }
 
@@ -799,26 +865,34 @@ impl AppView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(6.))
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(label.to_owned()),
             )
             .child(
                 input
+                    .min_h(px(38.))
+                    .rounded(px(8.))
+                    .text_size(px(14.))
                     .bg(self.c(self.col().field))
                     .when(f.field_errors.contains_key(key), |i| {
                         i.border_color(self.c(self.col().red))
                     }),
             )
-            .when_some(f.field_errors.get(key), |d, message| {
-                d.child(
-                    self.muted(message.clone())
-                        .text_color(self.c(self.col().red)),
-                )
-            })
+            .when_some(
+                f.field_errors
+                    .get(key)
+                    .filter(|_| key != "port" || !matches!(f.kind, FormKind::Host(_))),
+                |d, message| {
+                    d.child(
+                        self.muted(message.clone())
+                            .text_color(self.c(self.col().red)),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -842,7 +916,7 @@ impl AppView {
         };
         let toggle = Button::new("show-host-password")
             .icon(icon)
-            .xsmall()
+            .size(px(28.))
             .ghost()
             .tooltip(tip)
             .on_click(cx.listener(|s, _, w, cx| s.toggle_host_password(w, cx)));
@@ -878,11 +952,12 @@ impl AppView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .child(
                 div()
                     .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(if pane.is_some() { 16. } else { 18. }))
+                    .text_color(self.theme.secondary())
                     .child("Authentication"),
             )
             .child(
@@ -896,13 +971,13 @@ impl AppView {
                     .enumerate()
                     .map(|(i, (mode, label))| {
                         self.segment(("auth-mode", i), label, f.mode == mode)
-                            .flex_1()
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.edit_form(
                                     pane,
                                     |f| {
                                         f.password_preview = None;
                                         f.mode = mode;
+                                        f.credentials_expanded = false;
                                     },
                                     cx,
                                 )
@@ -914,7 +989,13 @@ impl AppView {
             Authentication::Password => {
                 body = body
                     .child(self.field(f, "user", "Username"))
-                    .child(self.password_field(f, cx));
+                    .child(self.password_field(f, cx))
+                    .when(cfg!(target_os = "macos") && pane.is_none(), |d| {
+                        d.child(self.info_line(
+                            "Password storage is unavailable on this build.",
+                            self.c(self.col().blue),
+                        ))
+                    });
             }
             Authentication::Key => {
                 body = body.child(self.field(f, "key_user", "Username")).child(
@@ -924,46 +1005,27 @@ impl AppView {
                             .enumerate()
                             .map(|(i, (keychain, label))| {
                                 self.segment(("key-source", i), label, f.keychain == keychain)
-                                    .flex_1()
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.edit_form(pane, |f| f.keychain = keychain, cx)
+                                        s.edit_form(
+                                            pane,
+                                            |f| {
+                                                f.keychain = keychain;
+                                                f.credentials_expanded = false;
+                                            },
+                                            cx,
+                                        )
                                     }))
                             }),
                     ),
                 );
                 if f.keychain {
-                    body = body.child(self.key_picker(f, pane, cx));
+                    body = body.child(self.credential_picker(f, pane, false, cx));
                 } else {
                     body = body.child(self.field(f, "path", "Private key path"));
                 }
             }
             Authentication::Identity => {
-                body = body.child(
-                    div()
-                        .id("identity-picker")
-                        .max_h(px(220.))
-                        .relative()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scrollers["identity-picker"])
-                        .vertical_scrollbar(&self.scrollers["identity-picker"])
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(self.store.identities.iter().map(|i| {
-                            let id = i.id.clone();
-                            self.choice(&id, &i.label, &i.username, f.identity == id)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.edit_form(pane, |f| f.identity = id.clone(), cx)
-                                }))
-                        }))
-                        .when(self.store.identities.is_empty(), |d| {
-                            d.child(self.compact_state(
-                                IconName::CircleUser,
-                                "No saved identities",
-                                "Add an identity in Keychain to use it here.",
-                            ))
-                        }),
-                );
+                body = body.child(self.credential_picker(f, pane, true, cx));
             }
         }
         body.into_any_element()
@@ -1021,30 +1083,129 @@ impl AppView {
                 )
             })
     }
-    fn key_picker(&self, f: &Form, pane: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("key-picker")
+    fn credential_picker(
+        &self,
+        f: &Form,
+        pane: Option<usize>,
+        identity: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (id, selected) = if identity {
+            if self.store.identities.is_empty() {
+                return self
+                    .compact_state(
+                        IconName::CircleUser,
+                        "No saved identities",
+                        "Add an identity in Keychain to use it here.",
+                    )
+                    .into_any_element();
+            }
+            (
+                "identity-picker",
+                self.store
+                    .identities
+                    .iter()
+                    .find(|v| v.id == f.identity)
+                    .map(|v| format!("{} · {}", v.label, v.username))
+                    .unwrap_or_else(|| "Choose identity".into()),
+            )
+        } else {
+            if self.store.keys.is_empty() {
+                return self
+                    .compact_state(
+                        IconName::File,
+                        "No saved keys",
+                        "Add a private key path in Keychain to use it here.",
+                    )
+                    .into_any_element();
+            }
+            (
+                "key-picker",
+                self.store
+                    .keys
+                    .iter()
+                    .find(|k| k.matches_label(&f.key))
+                    .map(|k| format!("{} · {}", k.label, k.path))
+                    .unwrap_or_else(|| "Choose key".into()),
+            )
+        };
+        let toggle = div()
+            .id("credential-selection")
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(38.))
+            .px_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.c(self.col().border_strong))
+            .bg(self.c(self.col().field))
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .focus(|d| d.border_color(self.c(self.col().accent)))
+            .child(div().flex_1().min_w_0().truncate().child(selected))
+            .child(
+                Icon::new(if f.credentials_expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(px(16.)),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.edit_form(
+                    pane,
+                    |f| f.credentials_expanded = !f.credentials_expanded,
+                    cx,
+                )
+            }));
+        let control = div().flex().flex_col().gap_1().child(toggle);
+        if !f.credentials_expanded {
+            return control.into_any_element();
+        }
+        let choices = div()
+            .id(id)
             .max_h(px(220.))
             .relative()
             .overflow_y_scroll()
-            .track_scroll(&self.scrollers["key-picker"])
-            .vertical_scrollbar(&self.scrollers["key-picker"])
+            .track_scroll(&self.scrollers[id])
+            .vertical_scrollbar(&self.scrollers[id])
             .flex()
             .flex_col()
-            .gap_2()
-            .children(self.store.keys.iter().map(|k| {
-                let label = k.label.clone();
-                self.choice(&label, &label, &k.path, k.matches_label(&f.key))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.edit_form(pane, |f| f.key = label.clone(), cx)
-                    }))
-            }))
-            .when(self.store.keys.is_empty(), |d| {
-                d.child(self.compact_state(
-                    IconName::File,
-                    "No saved keys",
-                    "Add a private key path in Keychain to use it here.",
-                ))
+            .gap_1();
+        control
+            .child(if identity {
+                choices.children(self.store.identities.iter().map(|v| {
+                    let key = v.id.clone();
+                    self.choice(&key, &v.label, &v.username, f.identity == key)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.edit_form(
+                                pane,
+                                |f| {
+                                    f.identity = key.clone();
+                                    f.credentials_expanded = false;
+                                },
+                                cx,
+                            )
+                        }))
+                }))
+            } else {
+                choices.children(self.store.keys.iter().map(|v| {
+                    let label = v.label.clone();
+                    self.choice(&label, &label, &v.path, v.matches_label(&f.key))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.edit_form(
+                                pane,
+                                |f| {
+                                    f.key = label.clone();
+                                    f.credentials_expanded = false;
+                                },
+                                cx,
+                            )
+                        }))
+                }))
             })
             .into_any_element()
     }
@@ -1062,7 +1223,7 @@ impl AppView {
                         div()
                             .flex()
                             .items_start()
-                            .gap_3()
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .flex_1()
@@ -1075,10 +1236,10 @@ impl AppView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap_2()
+                                    .gap(px(6.))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(px(13.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child("Group"),
                                     )
@@ -1089,7 +1250,7 @@ impl AppView {
                         div()
                             .flex()
                             .items_start()
-                            .gap_3()
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .min_w_0()
@@ -1098,11 +1259,14 @@ impl AppView {
                             )
                             .child(
                                 div()
-                                    .w(px(92.))
+                                    .w(px(100.))
                                     .flex_shrink_0()
                                     .child(self.field(f, "port", "Port")),
                             ),
                     )
+                    .when_some(f.field_errors.get("port"), |d, message| {
+                        d.child(self.info_line(message.clone(), self.c(self.col().red)))
+                    })
                     .child(self.chain_section(f, cx))
                     .child(self.authentication_fields(f, pane, cx));
             }
@@ -1116,6 +1280,7 @@ impl AppView {
             }
             FormKind::Identity(_) => {
                 body = body
+                    .gap_3()
                     .child(self.field(f, "label", "Name"))
                     .child(self.field(f, "user", "Username"))
                     .child(self.field(f, "password", "Password"))
@@ -1125,62 +1290,112 @@ impl AppView {
             | FormKind::RenameTabGroup(_)
             | FormKind::Rename(_) => body = body.child(self.field(f, "label", "Name")),
             FormKind::Settings => {
-                let themes = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(Theme::ALL.into_iter().map(|theme| {
-                        let preview = theme.colors();
-                        let selected = f.theme == theme;
-                        div()
-                            .id(theme.label())
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_grow()
-                            .flex_basis(px(164.))
-                            .min_h(px(48.))
-                            .p_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(self.c(if selected {
-                                self.col().accent
-                            } else {
-                                self.col().line
-                            }))
-                            .when(selected, |d| d.bg(self.c(self.col().soft)))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(self.c(self.col().hover)))
-                            .child(
-                                div()
-                                    .size(px(30.))
-                                    .flex_shrink_0()
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(Colors::color(preview.card))
-                                    .text_color(Colors::color(preview.accent))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Aa"),
-                            )
-                            .child(div().min_w_0().flex_1().child(theme.label()))
-                            .when(selected, |d| {
-                                d.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(15.))
-                                        .text_color(self.c(self.col().accent)),
+                let themes =
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .children(Theme::ALL.into_iter().map(|theme| {
+                            let preview = theme.colors();
+                            let selected = f.theme == theme;
+                            div()
+                                .id(theme.label())
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .p(px(10.))
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(self.c(if selected {
+                                    self.col().accent
+                                } else {
+                                    self.col().line
+                                }))
+                                .when(selected, |d| d.bg(self.selection()))
+                                .cursor_pointer()
+                                .hover(|d| d.border_color(self.c(self.col().accent)))
+                                .child(
+                                    div()
+                                        .h(px(68.))
+                                        .w_full()
+                                        .rounded(px(7.))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .bg(Colors::color(preview.bg))
+                                        .child(
+                                            div()
+                                                .w(relative(0.24))
+                                                .h_full()
+                                                .bg(Colors::color(preview.side))
+                                                .p_1()
+                                                .child(
+                                                    div()
+                                                        .mt_2()
+                                                        .h(px(9.))
+                                                        .rounded_sm()
+                                                        .bg(Colors::color(preview.soft)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .p_3()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .children(
+                                                    [
+                                                        (0.62, preview.text),
+                                                        (0.84, preview.muted),
+                                                        (0.41, preview.accent),
+                                                    ]
+                                                    .map(|(width, color)| {
+                                                        div()
+                                                            .h(px(6.))
+                                                            .rounded_sm()
+                                                            .w(relative(width))
+                                                            .bg(Colors::color(color))
+                                                    }),
+                                                ),
+                                        ),
                                 )
-                            })
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                if let Some(f) = &mut s.drawer {
-                                    f.theme = theme;
-                                }
-                                s.apply_theme(theme, w, cx);
-                            }))
-                    }));
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .child(theme.label())
+                                        .when(selected, |d| {
+                                            d.child(
+                                                Icon::new(IconName::CircleCheck)
+                                                    .size(px(16.))
+                                                    .text_color(self.c(self.col().accent)),
+                                            )
+                                        }),
+                                )
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if let Some(f) = &mut s.drawer {
+                                        f.theme = theme;
+                                    }
+                                    s.apply_theme(theme, w, cx);
+                                }))
+                        }));
                 let terminal = self
-                    .settings_section("Terminal")
+                    .settings_box()
+                    .when(!cfg!(windows), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .min_h(px(52.))
+                                .child("Default local shell")
+                                .child(self.keycap("/bin/sh")),
+                        )
+                    })
                     .when(cfg!(windows), |section| {
                         section.child(
                             div()
@@ -1213,21 +1428,30 @@ impl AppView {
                                 ),
                         )
                     })
-                    .child(self.setting_number(f, "size", "Font size (pt)", cx))
-                    .child(self.setting_toggle(
-                        "Confirm before closing terminals",
-                        f.confirm,
-                        |f, on| f.confirm = on,
-                        cx,
-                    ))
-                    .child(self.setting_toggle(
-                        "Terminal bell sound",
-                        f.bell,
-                        |f, on| f.bell = on,
-                        cx,
-                    ));
+                    .child(
+                        self.setting_number(f, "size", "Font size (pt)", cx)
+                            .min_h(px(57.))
+                            .border_t_1()
+                            .border_color(self.c(self.col().line)),
+                    )
+                    .child(
+                        self.setting_toggle(
+                            "Confirm before closing terminals",
+                            f.confirm,
+                            |f, on| f.confirm = on,
+                            cx,
+                        )
+                        .border_t_1()
+                        .border_color(self.c(self.col().line)),
+                    )
+                    .child(
+                        self.setting_toggle("Terminal bell sound", f.bell, |f, on| f.bell = on, cx)
+                            .border_t_1()
+                            .border_color(self.c(self.col().line)),
+                    );
                 let shortcuts = div()
                     .id("open-shortcuts")
+                    .py_4()
                     .focusable()
                     .tab_stop(true)
                     .w_full()
@@ -1244,51 +1468,66 @@ impl AppView {
                     .hover(|d| d.bg(self.c(self.col().hover)))
                     .focus(|d| d.border_color(self.c(self.col().accent)))
                     .child(
+                        self.tinted_icon(Icon::new(IconName::Settings2), self.c(self.col().accent)),
+                    )
+                    .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Keyboard shortcuts"),
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Keyboard shortcuts"),
+                            )
+                            .child(self.muted("Navigation, terminal panes and clipboard")),
                     )
                     .child(Icon::new(IconName::ChevronRight).size(px(16.)))
                     .on_click(cx.listener(|s, _, w, cx| s.open_shortcuts(w, cx)));
                 let connection = self
-                    .settings_section("Connection")
+                    .settings_box()
                     .child(self.setting_number(
                         f,
                         "keepalive",
                         "SSH keepalive interval (seconds)",
                         cx,
-                    ));
-                let monitoring = self
-                    .settings_section("Monitoring")
-                    .child(self.setting_toggle(
-                        "Enable NPU Monitor",
-                        f.npu_monitor_enabled,
-                        |f, on| f.npu_monitor_enabled = on,
-                        cx,
-                    ));
+                    ))
+                    .child(self.muted("0 disables keepalive").pt_1());
+                let monitoring = self.settings_box().child(self.setting_toggle(
+                    "Enable NPU Monitor",
+                    f.npu_monitor_enabled,
+                    |f, on| f.npu_monitor_enabled = on,
+                    cx,
+                ));
                 // Flex bases allow both columns to grow, then stack at narrow widths.
                 let sections = div()
                     .w_full()
                     .flex()
                     .flex_wrap()
-                    .gap_4()
-                    .child(terminal.flex_basis(px(406.)).flex_grow().min_w_0())
+                    .gap(px(18.))
+                    .child(
+                        self.settings_section("Terminal", terminal)
+                            .flex_basis(px(406.))
+                            .flex_grow()
+                            .min_w_0(),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            .gap(px(24.))
                             .flex_basis(px(406.))
                             .flex_grow()
                             .min_w_0()
-                            .child(connection)
-                            .child(monitoring),
+                            .child(self.settings_section("Connection", connection))
+                            .child(self.settings_section("Monitoring", monitoring)),
                     );
                 body = body
-                    .child(self.settings_section("Appearance").child(themes))
+                    .gap(px(24.))
+                    .child(self.settings_section("Appearance", themes))
                     .child(sections)
-                    .child(shortcuts);
+                    .child(shortcuts.mt(px(-4.)));
             }
             FormKind::Existing(_) | FormKind::Monitor | FormKind::MonitorReplace(_) => {
                 body = body.child(self.grouped_host_picker(f, cx));
@@ -1299,77 +1538,81 @@ impl AppView {
                     .child(
                         div()
                             .flex()
-                            .gap_3()
+                            .gap(px(10.))
                             .child(div().flex_1().child(self.field(f, "remote", "Remote port")))
                             .child(div().flex_1().child(self.field(f, "local", "Local port"))),
                     )
-                    .child(self.muted(format!(
-                                "{}:{} → This computer · 127.0.0.1:{}",
-                                f.selected
-                                    .first()
-                                    .and_then(|h| self.store.current_host(h))
-                                    .map(|h| h.label.as_str())
-                                    .unwrap_or("Remote host"),
-                                self.input(f, "remote", cx),
-                                self.input(f, "local", cx)
-                            )));
-                for (which, label, value) in [
-                    (0, "Allow network access to remote port", f.network),
-                    (1, "Automatically reconnect", f.retry),
-                ] {
-                    body = body.child(
-                        self.choice(label, label, if value { "On" } else { "Off" }, value)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.edit_form(
-                                    None,
-                                    |f| {
-                                        if which == 0 {
-                                            f.network = !f.network
-                                        } else {
-                                            f.retry = !f.retry
-                                        }
-                                    },
-                                    cx,
-                                )
-                            })),
+                    .child(
+                        self.mono(format!(
+                            "{}:{} → This computer · 127.0.0.1:{}",
+                            f.selected
+                                .first()
+                                .and_then(|h| self.store.current_host(h))
+                                .map(|h| h.label.as_str())
+                                .unwrap_or("Remote host"),
+                            self.input(f, "remote", cx),
+                            self.input(f, "local", cx)
+                        ))
+                        .p_3()
+                        .rounded(px(8.))
+                        .bg(self.c(self.col().field)),
                     );
-                }
-                body = body.child(self.field(f, "search", "Choose saved hosts"));
-                let query = self.input(f, "search", cx).to_lowercase();
-                body = body.children(
-                    self.store
-                        .hosts
-                        .iter()
-                        .filter(|h| {
-                            format!("{} {}", h.label, h.address)
-                                .to_lowercase()
-                                .contains(&query)
-                        })
-                        .enumerate()
-                        .map(|(i, h)| {
-                            let host = h.clone();
-                            let selected = f
-                                .selected
-                                .iter()
-                                .any(|snapshot| self.store.current_host(snapshot) == Some(h));
-                            self.choice(
-                                &format!("select-host-{i}"),
-                                &h.label,
-                                &forward_host_detail(h, &self.store),
-                                selected,
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    s.edit_form(
-                                        None,
-                                        |f| {
-                                            f.selected = vec![host.clone()];
-                                        },
-                                        cx,
-                                    )
-                                },
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(self.setting_toggle(
+                                "Allow network access to remote port",
+                                f.network,
+                                |f, v| f.network = v,
+                                cx,
                             ))
-                        }),
+                            .child(self.setting_toggle(
+                                "Automatically reconnect",
+                                f.retry,
+                                |f, v| f.retry = v,
+                                cx,
+                            )),
+                    )
+                    .child(div().id("host-picker-search").child(self.picker_search(f)));
+                let query = self.input(f, "search", cx).to_lowercase();
+                body = body.child(
+                    self.picker_list(150.).children(
+                        self.store
+                            .hosts
+                            .iter()
+                            .filter(|h| {
+                                format!("{} {}", h.label, h.address)
+                                    .to_lowercase()
+                                    .contains(&query)
+                            })
+                            .enumerate()
+                            .map(|(i, h)| {
+                                let host = h.clone();
+                                let selected = f
+                                    .selected
+                                    .iter()
+                                    .any(|snapshot| self.store.current_host(snapshot) == Some(h));
+                                self.host_choice(
+                                    ("select-host", i),
+                                    h,
+                                    forward_host_detail(h, &self.store),
+                                    selected,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        s.edit_form(
+                                            None,
+                                            |f| {
+                                                f.selected = vec![host.clone()];
+                                            },
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            }),
+                    ),
                 );
             }
         }
@@ -1474,6 +1717,8 @@ impl AppView {
         let field = &f.fields["group"];
         let toggle = self
             .icon("host-group-toggle", IconName::ChevronDown)
+            .relative()
+            .left(px(7.))
             .on_mouse_down(MouseButton::Left, preserve_input_focus)
             .on_click(cx.listener(|s, _, w, cx| {
                 cx.stop_propagation();
@@ -1485,7 +1730,9 @@ impl AppView {
                 }
             }));
         let input = Input::new(field)
-            .suffix(toggle)
+            .min_h(px(38.))
+            .rounded(px(8.))
+            .suffix(div().w(px(28.)).flex_shrink_0().child(toggle))
             .bg(self.c(self.col().field));
         div()
             .id("host-group-combobox")
@@ -1567,36 +1814,6 @@ impl AppView {
             .into_any_element()
     }
 
-    pub(super) fn name_editor(&self, f: &Form, cx: &mut Context<Self>) -> Div {
-        let error = f
-            .field_errors
-            .get("label")
-            .cloned()
-            .unwrap_or_else(|| f.error.clone());
-        div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&f.fields["label"])),
-                    )
-                    .child(
-                        self.icon("commit-name", IconName::Check)
-                            .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
-                    ),
-            )
-            .when(!error.is_empty(), |d| {
-                d.child(self.muted(error).text_color(self.c(self.col().red)))
-            })
-    }
     pub(super) fn inline_credential(&self, cx: &mut Context<Self>) -> AnyElement {
         let f = self.drawer.as_ref().unwrap();
         let (title, delete) = match &f.kind {
@@ -1609,37 +1826,49 @@ impl AppView {
             .min_w_0()
             .rounded_lg()
             .border_1()
-            .border_color(self.c(self.col().border_strong))
-            .bg(self.c(self.col().elevated))
-            .p_3()
+            .border_color(self.c(self.col().accent))
+            .bg(self.selection())
+            .p_4()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(title)
+            .gap(px(if matches!(f.kind, FormKind::Identity(_)) {
+                11.
+            } else {
+                10.
+            }))
+            .child(self.section_title(format!(
+                "{} {title}",
+                if delete.is_some() { "Edit" } else { "Add" }
+            )))
             .child(self.form_content(f, None, cx))
+            .when(
+                cfg!(target_os = "macos") && matches!(f.kind, FormKind::Identity(_)),
+                |d| d.child(div().mt(px(19.)).mb(px(1.)).child(self.credential_note())),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_1()
-                    .child(
-                        self.primary_button("save-credential", "Save")
-                            .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
-                    )
-                    .child(
-                        self.ghost_button("cancel-credential", "Cancel")
-                            .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
-                    )
+                    .gap(px(10.))
                     .when_some(delete, |d, action| {
                         d.child(
-                            self.danger_button("delete-credential", "Delete")
+                            self.ghost_button("delete-credential", "Delete")
                                 .text_color(self.c(self.col().red))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.confirm = Some(action.clone());
                                     cx.notify();
                                 })),
                         )
-                    }),
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        self.ghost_button("cancel-credential", "Cancel")
+                            .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
+                    )
+                    .child(
+                        self.primary_button("save-credential", "Save")
+                            .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -1648,42 +1877,30 @@ impl AppView {
         let Some(f) = &self.drawer else {
             return div().into_any_element();
         };
-        if matches!(
-            f.kind,
-            FormKind::Key(_)
-                | FormKind::Identity(_)
-                | FormKind::Rename(_)
-                | FormKind::RenameWorkspace(_)
-                | FormKind::RenameTabGroup(_)
-                | FormKind::Group(_)
-        ) {
+        if matches!(f.kind, FormKind::Key(_) | FormKind::Identity(_)) {
             return div().into_any_element();
         }
         if matches!(f.kind, FormKind::Settings) {
             if let Some(editor) = &f.shortcut_editor {
                 return self.shortcut_page(editor, window, cx);
             }
-            let header = self
-                .tool_header(window)
-                .child(self.title("Settings"))
-                .child(
+            let header = self.tool_header(window).pb(px(24.)).child(
+                self.page_title(
+                    "Settings",
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
-                            self.primary_button("save", "Save")
-                                .min_w(px(80.))
-                                .h(px(32.))
-                                .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
+                            self.ghost_button("cancel", "Cancel")
+                                .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
                         )
                         .child(
-                            self.ghost_button("cancel", "Cancel")
-                                .min_w(px(80.))
-                                .h(px(32.))
-                                .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
+                            self.primary_button("save", "Save")
+                                .on_click(cx.listener(|s, _, w, cx| s.save_form(w, cx))),
                         ),
-                );
+                ),
+            );
             let body = self
                 .tool_content(window)
                 .child(self.form_content(f, None, cx));
@@ -1738,7 +1955,11 @@ impl AppView {
                 .is_some_and(Vec::is_empty);
         let save_label = if let Some(picks) = f.chain_editor.as_ref().and_then(|e| e.picks.as_ref())
         {
-            format!("Add {}", picks.len())
+            format!(
+                "Add {} {}",
+                picks.len(),
+                if picks.len() == 1 { "host" } else { "hosts" }
+            )
         } else if matches!(f.kind, FormKind::MonitorReplace(_)) {
             "Use host".to_owned()
         } else if host_picker {
@@ -1756,16 +1977,44 @@ impl AppView {
             FormKind::Forward(Some(r)) => Some(Confirm::Forward(r.id.clone())),
             _ => None,
         };
+        let (width, height): (f32, f32) = match f.kind {
+            FormKind::Group(_)
+            | FormKind::RenameTabGroup(_)
+            | FormKind::RenameWorkspace(_)
+            | FormKind::Rename(_) => (400., 223.),
+            FormKind::Host(_) if f.chain_editor.is_none() => {
+                let fields = match f.mode {
+                    Authentication::Identity => 527.,
+                    Authentication::Password => 685.,
+                    Authentication::Key => 677.,
+                };
+                (
+                    560.,
+                    fields + if f.field_errors.is_empty() { 0. } else { 60. },
+                )
+            }
+            FormKind::Forward(_) => (552., 685.),
+            FormKind::Host(_) if f.chain_editor.as_ref().is_some_and(|e| e.picks.is_none()) => {
+                (520., 400.)
+            }
+            FormKind::Host(_) => (552., 497.),
+            FormKind::Existing(_) => (552., 494.),
+            FormKind::Monitor => (552., 543.),
+            FormKind::MonitorReplace(_) => (552., 557.),
+            _ => (552., 620.),
+        };
         let panel = div()
             .id("drawer-panel")
             .relative()
             .flex_shrink_0()
             .occlude()
-            .w(px(380.))
-            .max_w(relative(0.92))
-            .h_full()
-            .bg(self.c(self.col().side))
-            .border_l_1()
+            .w(px(width.min(f32::from(window.viewport_size().width) - 40.)))
+            .h(px(
+                height.min(f32::from(window.viewport_size().height) - 40.)
+            ))
+            .bg(self.c(self.col().elevated))
+            .rounded(px(style::DIALOG_RADIUS))
+            .border_1()
             .border_color(self.c(self.col().border_strong))
             .shadow_lg()
             .flex()
@@ -1775,11 +2024,13 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .p_5()
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(16.))
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(22.))
+                            .text_size(px(19.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex_1()
                             .min_w_0()
@@ -1788,6 +2039,7 @@ impl AppView {
                     )
                     .child(
                         self.close("close-drawer")
+                            .size(px(28.))
                             .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
                     ),
             )
@@ -1802,7 +2054,7 @@ impl AppView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scrollers["drawer-scroll"])
-                            .child(div().px_5().pb_5().child(
+                            .child(div().px(px(24.)).pt_1().pb_5().child(
                                 if let Some(editor) = &f.chain_editor {
                                     self.chain_editor_view(f, editor, cx)
                                 } else {
@@ -1818,13 +2070,14 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .p_4()
+                    .px(px(24.))
+                    .py(px(14.))
                     .border_t_1()
                     .border_color(self.c(self.col().line))
                     .flex_shrink_0()
                     .when_some(delete, |d, action| {
                         d.child(
-                            self.danger_button("delete-item", "Delete")
+                            self.ghost_button("delete-item", "Delete")
                                 .text_color(self.c(self.col().red))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.confirm = Some(action.clone());
@@ -1832,6 +2085,28 @@ impl AppView {
                                 })),
                         )
                     })
+                    .when(
+                        f.chain_editor.as_ref().is_some_and(|e| {
+                            e.picks.is_none() && (!e.chain.is_empty() || !e.legacy.is_empty())
+                        }),
+                        |d| {
+                            d.child(
+                                self.ghost_button("clear-chain", "Clear chain")
+                                    .text_color(self.c(self.col().red))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.edit_chain_form(
+                                            |f| {
+                                                if let Some(e) = &mut f.chain_editor {
+                                                    e.chain.clear();
+                                                    e.legacy.clear();
+                                                }
+                                            },
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        },
+                    )
                     .when(host_picker, |d| {
                         d.child(self.muted(format!("{selected_count} selected")))
                     })
@@ -1850,12 +2125,13 @@ impl AppView {
                             })),
                     ),
             );
-        let panel = if super::chaining::ui_animation_enabled() {
+        // Offscreen comparisons use the final, settled frame.
+        let panel = if !cfg!(feature = "ux-audit") && super::chaining::ui_animation_enabled() {
             panel
                 .with_animation(
                     "inspector-open",
                     Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                    |panel, progress| panel.left(px(380. * (1. - progress))),
+                    |panel, progress| panel.top(px(8. * (1. - progress))),
                 )
                 .into_any_element()
         } else {
@@ -1865,14 +2141,15 @@ impl AppView {
             .absolute()
             .inset_0()
             .flex()
-            .justify_end()
+            .justify_center()
+            .items_center()
             .child(
                 div()
                     .id("form-backdrop")
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x00000066))
+                    .bg(self.theme.scrim())
                     .on_click(cx.listener(|s, _, w, cx| s.close_form(w, cx))),
             )
             .overflow_hidden()

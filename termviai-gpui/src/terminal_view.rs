@@ -524,7 +524,7 @@ impl TerminalView {
         };
         let (rows, line) = fit_rows(
             f32::from(bounds.size.height),
-            (self.font_size * 1.38).ceil(),
+            (self.font_size * 1.375).ceil(),
         );
         self.line = px(line);
         self.bounds = bounds;

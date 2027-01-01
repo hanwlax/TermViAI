@@ -13,6 +13,7 @@ use termviai_gpui::{
     theme::{Colors, Theme},
 };
 
+pub(crate) const SAVE_ERROR: &str = "Connected; authentication not saved: ";
 pub struct RetryCredentialSave(pub usize);
 impl EventEmitter<RetryCredentialSave> for NoticeView {}
 pub struct NoticeView {
@@ -138,7 +139,7 @@ impl NoticeView {
             .hover(|s| s.bg(self.c(self.theme.colors().icon_hover)))
             .child(label.into())
     }
-    fn open_details(&mut self, error: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_details(&mut self, error: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.epoch += 1;
         self.open = true;
         self.detailed = true;
@@ -153,6 +154,11 @@ impl NoticeView {
         self.refresh();
         self.focus.focus(w);
         cx.notify();
+    }
+    #[cfg(all(feature = "ux-audit", target_os = "macos"))]
+    pub(crate) fn reset_fixture(&mut self, cx: &mut Context<Self>) {
+        self.dismiss(cx);
+        self.refresh();
     }
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
@@ -208,7 +214,7 @@ impl NoticeView {
     }
     fn content(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = self.theme.colors();
-        let mut content = div().flex().flex_col().gap_2().p_3().min_w_0();
+        let mut content = div().flex().flex_col().gap_3().px(px(18.)).pt_3().min_w_0();
         if self.error_tab {
             return content
                 .child(
@@ -217,7 +223,31 @@ impl NoticeView {
                         .text_color(self.c(c.red))
                         .child("Terminal error"),
                 )
-                .child(self.text("error-text", &self.error, false, w, cx))
+                .child(
+                    div()
+                        .p_3()
+                        .rounded(px(8.))
+                        .bg(self.c(c.code_bg))
+                        .child(self.text("error-text", &self.error, true, w, cx)),
+                )
+                .when(
+                    self.detailed && self.error.starts_with(SAVE_ERROR) && self.session.online(),
+                    |d| {
+                        d.child(
+                            self.button("retry-save-credential", "Retry")
+                                .h(px(36.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .border_1()
+                                .border_color(self.c(c.border_strong))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.emit(RetryCredentialSave(s.session.id));
+                                    cx.stop_propagation();
+                                })),
+                        )
+                    },
+                )
                 .into_any_element();
         }
         if self.items.is_empty() {
@@ -238,18 +268,23 @@ impl NoticeView {
                 .id(("notice", id))
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap(px(if self.detailed { 10. } else { 8. }))
                 .min_w_0()
-                .when(self.detailed, |d| {
-                    d.pb_3().border_b_1().border_color(self.c(c.line))
+                .when(self.detailed && self.items.len() > 1, |d| {
+                    d.border_b_1().pb_2().border_color(self.c(c.line))
                 })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(Icon::new(icon).size(px(14.)).text_color(self.c(c.blue)))
-                        .child(div().flex_1().text_size(px(13.)).child(title)),
+                .when(
+                    !matches!(item.source, NoticeSource::Broadcast { .. }),
+                    |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(icon).size(px(14.)).text_color(self.c(c.blue)))
+                                .child(div().flex_1().text_size(px(13.)).child(title)),
+                        )
+                    },
                 );
             if let NoticeSource::Broadcast {
                 sender, tty, date, ..
@@ -257,7 +292,7 @@ impl NoticeView {
             {
                 message = message.child(self.text(
                     ("notice-meta", id),
-                    &format!("{sender} · {tty}\n{date}"),
+                    &format!("Broadcast from {sender} · {tty} · {date}"),
                     false,
                     w,
                     cx,
@@ -270,21 +305,38 @@ impl NoticeView {
                 let raw = self.expanded.contains(&item.id);
                 let notice_id = item.id;
                 message = message.child(
-                    self.button(
-                        ("notice-original", id),
-                        if raw {
+                    div()
+                        .id(("notice-original", id))
+                        .rounded_md()
+                        .cursor(CursorStyle::PointingHand)
+                        .text_size(px(12.))
+                        .hover(|s| s.bg(self.c(self.theme.colors().icon_hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(30.))
+                        .flex_shrink_0()
+                        .child(
+                            Icon::new(if raw {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(16.)),
+                        )
+                        .child(if raw {
                             "Hide original"
                         } else {
                             "View original"
-                        },
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if !s.expanded.remove(&notice_id) {
-                            s.expanded.insert(notice_id);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    })),
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if !s.expanded.remove(&notice_id) {
+                                s.expanded.insert(notice_id);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
                 );
                 if raw {
                     message = message.child(
@@ -344,16 +396,19 @@ impl Render for NoticeView {
                     })),
             );
         }
-        if !self.items.is_empty() {
-            let info_only = self
-                .items
-                .iter()
-                .all(|item| matches!(item.source, NoticeSource::SessionRestored));
+        if !self.items.is_empty() || self.session.host.is_some() && self.session.online() {
+            let info_only = !self.items.is_empty()
+                && self
+                    .items
+                    .iter()
+                    .all(|item| matches!(item.source, NoticeSource::SessionRestored));
             root = root.child(
                 div()
                     .id("notification-indicator")
-                    .h(px(26.))
-                    .px_1()
+                    .h(px(28.))
+                    .min_w(px(28.))
+                    .justify_center()
+                    .px(px(4.))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -363,9 +418,9 @@ impl Render for NoticeView {
                     .hover(|d| d.bg(self.c(c.icon_hover)))
                     .child(
                         div()
-                            .size(px(19.))
+                            .size(px(20.))
                             .rounded_full()
-                            .bg(self.c(c.blue).opacity(0.13))
+                            .when(self.unread > 0, |d| d.bg(self.c(c.blue).opacity(0.13)))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -375,7 +430,7 @@ impl Render for NoticeView {
                                 } else {
                                     IconName::Bell
                                 })
-                                .size(px(13.)),
+                                .size(px(16.)),
                             ),
                     )
                     .when(self.unread > 0, |d| {
@@ -404,8 +459,8 @@ impl Render for NoticeView {
             let viewport = w.viewport_size();
             let height = px(if self.detailed { 420. } else { 220. })
                 .min((viewport.height - px(80.)).max(px(100.)));
-            let width = px(360.).min((viewport.width - px(24.)).max(px(100.)));
-            let y = (self.bounds.bottom() + px(6.))
+            let width = px(374.).min((viewport.width - px(24.)).max(px(100.)));
+            let y = (self.bounds.bottom() + px(4.))
                 .min(viewport.height - height - px(12.))
                 .max(px(56.));
             let mut panel = div()
@@ -414,13 +469,15 @@ impl Render for NoticeView {
                 .max_h(height)
                 .flex()
                 .flex_col()
-                .min_h_0()
-                .rounded_lg()
+                .when(self.detailed, |d| {
+                    d.min_h(px(if self.error_tab { 296. } else { 260. }).min(height))
+                })
+                .rounded(px(12.))
                 .border_1()
                 .border_color(self.c(c.border_strong))
-                .bg(self.c(c.elevated))
+                .bg(self.c(c.elevated).opacity(0.96))
                 .text_color(self.c(c.text))
-                .when(cfg!(windows), |d| d.font_family("Segoe UI"))
+                .font_family("Roboto")
                 .text_size(px(13.))
                 .shadow_lg()
                 .occlude()
@@ -460,28 +517,29 @@ impl Render for NoticeView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_3()
-                        .py_2()
+                        .px(px(18.))
+                        .pt(px(18.))
+                        .pb_3()
                         .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(self.c(c.line))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{} · Messages", self.label)),
                         )
                         .child(
                             div()
                                 .id("close-messages")
-                                .size(px(26.))
+                                .size(px(28.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|d| d.text_color(self.c(c.red)))
-                                .child(Icon::new(IconName::Close).size(px(14.)))
+                                .child(Icon::new(IconName::Close).size(px(16.)))
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.dismiss(cx);
                                     s.return_focus(w, cx);
@@ -493,18 +551,24 @@ impl Render for NoticeView {
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py_1()
+                        .gap(px(2.))
+                        .mx(px(18.))
+                        .p(px(3.))
+                        .rounded(px(9.))
+                        .bg(self.c(c.field))
                         .flex_shrink_0()
-                        .border_b_1()
+                        .border_1()
                         .border_color(self.c(c.line))
                         .child(
                             self.button(
                                 "messages-notices",
                                 format!("Notifications {}", self.items.len()),
                             )
-                            .text_color(self.c(if !self.error_tab { c.blue } else { c.muted }))
+                            .px_3()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(!self.error_tab, |d| d.bg(self.c(c.soft)))
+                            .text_color(self.c(if !self.error_tab { c.accent } else { c.muted }))
                             .on_click(cx.listener(|s, _, w, cx| {
                                 s.open_details(false, w, cx);
                                 cx.stop_propagation();
@@ -513,6 +577,10 @@ impl Render for NoticeView {
                         .when(!self.error.is_empty(), |d| {
                             d.child(
                                 self.button("messages-errors", "Error 1")
+                                    .px_3()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(self.error_tab, |d| d.bg(self.c(c.soft)))
                                     .text_color(self.c(if self.error_tab {
                                         c.red
                                     } else {
@@ -529,6 +597,7 @@ impl Render for NoticeView {
             panel = panel.child(
                 div()
                     .id("message-scroll")
+                    .flex_grow()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -541,20 +610,26 @@ impl Render for NoticeView {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .px_3()
-                        .py_2()
+                        .px(px(18.))
+                        .pt(px(if self.error_tab || self.items.is_empty() {
+                            12.
+                        } else {
+                            6.
+                        }))
+                        .pb(px(18.))
                         .flex_shrink_0()
-                        .border_t_1()
-                        .border_color(self.c(c.line))
                         .child(
                             div()
                                 .text_size(px(11.))
+                                .line_height(px(14.))
                                 .text_color(self.c(c.muted))
                                 .child("Select text · Ctrl+C"),
                         )
                         .when(!self.error_tab && !self.items.is_empty(), |d| {
                             d.child(
                                 self.button("clear-notices", "Clear notifications")
+                                    .px(px(11.))
+                                    .h(px(30.))
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.session.state.lock().unwrap().notifications.clear();
                                         s.refresh();
@@ -579,6 +654,7 @@ impl Render for NoticeView {
                         .child(
                             div()
                                 .text_size(px(11.))
+                                .line_height(px(14.))
                                 .text_color(self.c(c.muted))
                                 .child("Select text · Ctrl+C"),
                         )
@@ -595,7 +671,10 @@ impl Render for NoticeView {
                 deferred(
                     anchored()
                         .anchor(Corner::TopRight)
-                        .position(point(self.bounds.right().max(width + px(12.)), y))
+                        .position(point(
+                            (self.bounds.right() + width / 2. + px(15.)).max(width + px(12.)),
+                            y,
+                        ))
                         .snap_to_window_with_margin(px(8.))
                         .child(panel),
                 )

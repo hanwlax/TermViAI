@@ -5101,3 +5101,42 @@ pub fn outline(
         border_style,
     }
 }
+
+#[cfg(feature = "visual-test")]
+thread_local! {
+    pub(crate) static TEST_TEXT: std::cell::RefCell<Option<Vec<serde_json::Value>>> = const { std::cell::RefCell::new(None) };
+    static TEST_CONTROLS: std::cell::RefCell<Option<Vec<serde_json::Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(feature = "visual-test")]
+impl Window {
+    pub(crate) fn record_test_control(kind: &str, name: impl Display, bounds: Bounds<Pixels>) {
+        TEST_CONTROLS.with(|items| {
+            if let Some(items) = items.borrow_mut().as_mut() {
+                items.push(serde_json::json!([
+                    kind, name.to_string(), bounds.origin.x.0, bounds.origin.y.0,
+                    bounds.size.width.0, bounds.size.height.0
+                ]));
+            }
+        });
+    }
+
+    /// Paint one isolated test scene and return its image and text layout.
+    pub fn visual_test_frame(&mut self, cx: &mut App) -> (image::RgbaImage, serde_json::Value) {
+        TEST_TEXT.with(|v| v.replace(Some(Vec::new())));
+        TEST_CONTROLS.with(|v| v.replace(Some(Vec::new())));
+        self.refresh();
+        self.draw(cx).clear();
+        let text = TEST_TEXT.with(|v| v.take().unwrap());
+        let controls = TEST_CONTROLS.with(|v| v.take().unwrap());
+        let scene = &self.rendered_frame.scene;
+        let scale = self.scale_factor();
+        let quads: Vec<_> = scene.quads.iter().map(|q| {
+            let b = q.bounds;
+            [b.origin.x.0 / scale,b.origin.y.0 / scale,b.size.width.0 / scale,b.size.height.0 / scale]
+        }).collect();
+        (self.platform_window.render_test_image(scene), serde_json::json!({
+            "text": text, "quads": quads, "controls": controls, "scale": scale
+        }))
+    }
+}

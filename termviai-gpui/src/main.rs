@@ -24,6 +24,12 @@ impl AssetSource for Assets {
             "termviai/waypoints.svg" => Some(include_bytes!("../assets/lucide/waypoints.svg")),
             "termviai/pause.svg" => Some(include_bytes!("../assets/lucide/pause.svg")),
             "termviai/play.svg" => Some(include_bytes!("../assets/lucide/play.svg")),
+            "termviai/prompt.svg" => Some(include_bytes!("../assets/lucide/prompt.svg")),
+            "termviai/pulse.svg" => Some(include_bytes!("../assets/lucide/pulse.svg")),
+            "termviai/shield.svg" => Some(include_bytes!("../assets/lucide/shield.svg")),
+            "termviai/stack.svg" => Some(include_bytes!("../assets/lucide/stack.svg")),
+            "termviai/trash.svg" => Some(include_bytes!("../assets/lucide/trash.svg")),
+            "termviai/table.svg" => Some(include_bytes!("../assets/lucide/table.svg")),
             _ => None,
         };
         if let Some(bytes) = asset {
@@ -69,14 +75,20 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let initial_size = if validation.as_deref() == Some("ux-compact") {
+            size(px(780.), px(520.))
+        } else {
+            size(px(1280.), px(820.))
+        };
+        let bounds = Bounds::centered(None, initial_size, cx);
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("TermViAI".into()),
                     appears_transparent: true,
-                    ..Default::default()
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then(|| point(px(16.), px(17.))),
                 }),
                 window_min_size: Some(size(px(780.), px(520.))),
                 ..Default::default()

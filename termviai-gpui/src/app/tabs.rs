@@ -813,9 +813,12 @@ impl AppView {
         self.remember_group_page();
         let ids = self.group_tabs().map(|t| t.id).collect::<Vec<_>>();
         let count = ids.len() + usize::from(self.new_tab_open());
-        // Metrics use a 152px brand slot as their baseline.
-        let width = w.viewport_size().width / px(1.) - (self.brand_width() - 152.);
-        let metrics = tab_strip::Metrics::new(width, count);
+        let metrics = tab_strip::Metrics::for_window(
+            f32::from(w.viewport_size().width),
+            count,
+            self.brand_width(),
+            cfg!(target_os = "macos"),
+        );
         if self.tab_rail.last_tabs != ids
             || self.tab_rail.last_active != Some(self.page)
             || self.tab_rail.metrics.viewport != metrics.viewport
@@ -825,7 +828,7 @@ impl AppView {
         }
         self.tab_rail.last_active = Some(self.page);
         self.tab_rail.metrics = metrics;
-        if !metrics.overflow && self.tab_picker {
+        if count == 0 && self.tab_picker {
             self.tab_picker = false;
             self.focus_active_tab(w, cx);
         }
@@ -949,8 +952,8 @@ impl AppView {
             .id("all-tab-list")
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .max_h(px(286.))
+            .gap(px(4.))
+            .max_h(px(430.))
             .relative()
             .overflow_y_scroll()
             .track_scroll(&self.scrollers["tab-picker"]);
@@ -984,7 +987,8 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .p_1()
+                    .py_1()
+                    .px(px(13.))
                     .rounded_md()
                     .border_1()
                     .border_color(transparent_black())
@@ -999,9 +1003,8 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .gap_2()
+                            .gap_3()
                             .items_center()
-                            .px_1()
                             .child(
                                 Icon::new(if entry.grouped {
                                     IconName::LayoutDashboard
@@ -1016,7 +1019,13 @@ impl AppView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .child(div().truncate().text_size(px(13.)).child(entry.name))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(entry.name),
+                                    )
                                     .child(
                                         div()
                                             .truncate()
@@ -1053,6 +1062,7 @@ impl AppView {
                     )
                     .child(
                         self.close(("all-tab-close", i))
+                            .size(px(28.))
                             .opacity(0.)
                             .group_hover("all-tab-row", |d| d.opacity(1.))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -1078,23 +1088,31 @@ impl AppView {
             .id("all-tabs-panel")
             .occlude()
             .absolute()
-            .top(px(40.))
-            .right(px(160.))
-            .w(px(340.))
+            .top(px(46.))
+            .right(px(if cfg!(target_os = "macos") { 12. } else { 142. }))
+            .w(px(414.))
             .max_h(w.viewport_size().height - px(64.))
-            .p_3()
-            .rounded(px(10.))
+            .px(px(18.))
+            .pt(px(18.))
+            .pb(px(8.))
+            .rounded(px(12.))
             .shadow_lg()
-            .bg(self.c(self.col().elevated))
+            .bg(self.popup_fill())
             .border_1()
             .border_color(self.c(self.col().border_strong))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(12.))
             .key_context(tab_strip::PICKER_CONTEXT)
             .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                let right = w.viewport_size().width - px(160.);
-                let button = Bounds::new(point(right - px(56.), px(10.)), size(px(56.), px(32.)));
+                let right =
+                    w.viewport_size().width - px(if cfg!(target_os = "macos") { 8. } else { 142. });
+                let width = px(if s.tab_rail.metrics.overflow {
+                    56.
+                } else {
+                    28.
+                });
+                let button = Bounds::new(point(right - width, px(9.)), size(width, px(30.)));
                 if !button.contains(&e.position) {
                     s.tab_picker = false;
                     s.focus_active_tab(w, cx);
@@ -1106,7 +1124,7 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Group tabs"))
+                    .child(self.section_title("Group tabs"))
                     .child(
                         self.muted(
                             (self.group_tabs().count() + usize::from(self.new_tab_open()))
@@ -1125,7 +1143,10 @@ impl AppView {
             )
             .child(
                 Input::new(&self.tab_search)
-                    .prefix(Icon::new(IconName::Search).size(px(15.)))
+                    .min_h(px(22.))
+                    .max_h(px(22.))
+                    .py_0()
+                    .prefix(Icon::new(IconName::Search).size(px(18.)))
                     .focus_bordered(false)
                     .border_color(self.c(self.col().line))
                     .bg(self.c(self.col().bg)),
@@ -1134,12 +1155,10 @@ impl AppView {
             .child(list.vertical_scrollbar(&self.scrollers["tab-picker"]))
             .child(
                 div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(self.c(self.col().line))
                     .flex()
                     .justify_between()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
                     .text_color(self.c(self.col().muted))
                     .child("↑ ↓ Navigate · Enter Switch")
                     .child("Esc Close"),

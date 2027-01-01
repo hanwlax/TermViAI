@@ -6720,6 +6720,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "image",
  "log",
  "portable-pty",
  "raw-window-handle",

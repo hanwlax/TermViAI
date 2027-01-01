@@ -79,6 +79,8 @@ pub enum Intent {
 
 #[derive(Default)]
 pub struct Link {
+    #[cfg(feature = "ux-audit")]
+    preview: AtomicBool,
     ticket: Mutex<Option<Ticket>>,
     creation_cancelled: AtomicBool,
     transport: Mutex<Option<Ssh>>,
@@ -90,6 +92,29 @@ pub struct Link {
     pub allow_plain: AtomicBool,
 }
 impl Link {
+    #[cfg(feature = "ux-audit")]
+    pub fn fixture(&self, active: bool) {
+        self.preview.store(active, Ordering::Relaxed);
+        let ticket = |i| Ticket {
+            peer: VerifiedPeer {
+                user: "ops".into(),
+                hostname: "10.24.8.12".into(),
+                port: 22,
+                digest: [0; 32],
+            },
+            id: [i; 16],
+            offset: 0,
+        };
+        *self.ticket.lock().unwrap() = active.then(|| ticket(1));
+        *self.list.lock().unwrap() = active.then(|| {
+            Ok(vec![
+                (ticket(1), true),
+                (ticket(2), false),
+                (ticket(3), false),
+            ])
+        });
+    }
+
     pub fn ticket(&self) -> Option<Ticket> {
         self.ticket.lock().unwrap().clone()
     }
@@ -111,6 +136,10 @@ impl Link {
         Ok(())
     }
     pub fn available(&self) -> bool {
+        #[cfg(feature = "ux-audit")]
+        if self.preview.load(Ordering::Relaxed) {
+            return true;
+        }
         self.transport.lock().unwrap().is_some()
     }
     pub fn items(&self) -> Option<Result<Vec<(Ticket, bool)>, String>> {

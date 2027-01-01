@@ -25,6 +25,7 @@ repository = "https://github.com/zed-industries/zed"
 resolver = "2"
 
 [features]
+visual-test = []
 default = [
     "font-kit",
     "wayland",

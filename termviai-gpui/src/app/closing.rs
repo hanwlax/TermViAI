@@ -84,7 +84,7 @@ impl ClosePlan {
             );
         }
         let other = if count < self.sessions.len() {
-            " Other terminals in this selection will close either way."
+            " Other terminals will close either way."
         } else {
             ""
         };
@@ -92,7 +92,7 @@ impl ClosePlan {
             return (
                 title,
                 format!(
-                    "Some persistent sessions are offline or connecting. Reconnect before ending them, or close locally and keep the remote sessions.{other}"
+                    "A persistent session is offline or connecting. Reconnect before ending it.{other}"
                 ),
                 "",
             );
@@ -105,7 +105,7 @@ impl ClosePlan {
         (
             title,
             format!(
-                "End {count} persistent {noun}? This can interrupt running work and cannot be undone. Keep sessions to reconnect later.{other}"
+                "End {count} persistent {noun}? This cannot be undone. Keep sessions to reconnect later.{other}"
             ),
             button,
         )
@@ -125,6 +125,9 @@ impl ClosePlan {
                 }
             }
         }
+        // New Tab keeps the previous terminal's focus ID while its search field
+        // has keyboard focus. A background close must not leave a dangling ID.
+        app.focused = app.focused.filter(|id| app.panes.contains_key(id));
     }
 }
 
@@ -193,7 +196,9 @@ impl AppView {
         }
         // Dropping the panes here would cancel the transport before the writer
         // consumes Terminate. Keep them alive until KT or a terminal exit.
+        self.show_close_progress = true;
         self.closing.push((plan, Instant::now()));
+        cx.notify();
         Ok(())
     }
 

@@ -49,110 +49,132 @@ impl Theme {
     pub const ALL: [Self; 3] = [Self::Ink, Self::Navy, Self::Light];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ink => "曜石 · 电光冰蓝",
-            Self::Navy => "深海 · 极光冰蓝",
-            Self::Light => "瓷白 · 鸢尾紫",
+            Self::Ink => "Ink",
+            Self::Navy => "Navy",
+            Self::Light => "Light",
         }
     }
     pub fn colors(self) -> &'static Colors {
         match self {
             Self::Ink => &Colors {
-                bg: "#0d0f14",
-                top: "#0d0f14",
-                side: "#11131a",
-                card: "#161922",
-                hover: "#1c202b",
-                elevated: "#191d27",
-                field: "#0f1117",
-                code_bg: "#090b10",
-                terminal: "#0f1117",
-                line: "#ffffff12",
-                border_strong: "#ffffff21",
-                text: "#edf0f7",
-                muted: "#7f879a",
-                accent: "#5e9eff",
-                soft: "#5e9eff1f",
-                cta_bg: "#f3f5f9",
-                cta_hover: "#ffffff",
-                cta_pressed: "#dce1eb",
-                cta_text: "#0d0f14",
-                danger_text: "#f87171",
-                danger_bg: "#f871711a",
-                danger_hover: "#f871712e",
-                danger_border: "#f8717147",
-                green: "#34d399",
-                amber: "#f59e0b",
-                red: "#f87171",
-                blue: "#7cb3ff",
-                purple: "#a78bfa",
-                icon_hover: "#ffffff14",
-                input_selection: "#5e9eff47",
+                bg: "#11141b",
+                top: "#171a23",
+                side: "#171a23",
+                card: "#1b1f2a",
+                hover: "#282e3c",
+                elevated: "#202531",
+                field: "#0d1017",
+                code_bg: "#0d1017",
+                terminal: "#0d1017",
+                line: "#2c3240",
+                border_strong: "#414959",
+                text: "#eff2fa",
+                muted: "#96a2b8",
+                accent: "#b6a7ff",
+                soft: "#302b4a",
+                cta_bg: "#b6a7ff",
+                cta_text: "#211743",
+                danger_text: "#ff949c",
+                danger_bg: "#bb354c",
+                green: "#65dbb1",
+                amber: "#ffca7c",
+                red: "#ff949c",
+                blue: "#86c5ff",
+                purple: "#b6a7ff",
+                icon_hover: "#282e3c",
+                input_selection: "#302b4a",
+                cta_hover: "#a99aee",
+                cta_pressed: "#9e90e1",
+                danger_hover: "#a83044",
+                danger_border: "#bb354c",
             },
             Self::Navy => &Colors {
-                bg: "#08111c",
-                top: "#08111c",
-                side: "#0c1726",
-                card: "#112033",
-                hover: "#182b42",
-                elevated: "#14253a",
-                field: "#091320",
-                code_bg: "#060d17",
-                terminal: "#08111b",
-                line: "#8cc2ff1a",
-                border_strong: "#8cc2ff2e",
-                text: "#eef6ff",
-                muted: "#839cb8",
-                accent: "#6ab0ff",
-                soft: "#6ab0ff22",
-                cta_bg: "#e8f3ff",
-                cta_hover: "#ffffff",
-                cta_pressed: "#cde2fa",
-                cta_text: "#08111c",
-                danger_text: "#ff8594",
-                danger_bg: "#ff85941c",
-                danger_hover: "#ff859430",
-                danger_border: "#ff85944a",
-                green: "#4ce0b3",
-                amber: "#f6b73c",
-                red: "#ff8594",
-                blue: "#7ec2ff",
-                purple: "#b79eff",
-                icon_hover: "#8cc2ff1f",
-                input_selection: "#6ab0ff4d",
+                bg: "#0c1828",
+                top: "#102033",
+                side: "#102033",
+                card: "#15283e",
+                hover: "#213b55",
+                elevated: "#1b3049",
+                field: "#091420",
+                code_bg: "#091420",
+                terminal: "#091420",
+                line: "#283e55",
+                border_strong: "#405d79",
+                text: "#edf5ff",
+                muted: "#99b1cc",
+                accent: "#84ccff",
+                soft: "#1b3a58",
+                cta_bg: "#84ccff",
+                cta_text: "#09253e",
+                danger_text: "#ff989a",
+                danger_bg: "#bb354c",
+                green: "#69e5b6",
+                amber: "#ffce88",
+                red: "#ff989a",
+                blue: "#b4b5ff",
+                purple: "#84ccff",
+                icon_hover: "#213b55",
+                input_selection: "#1b3a58",
+                cta_hover: "#79bdee",
+                cta_pressed: "#70b1e0",
+                danger_hover: "#a83044",
+                danger_border: "#bb354c",
             },
             Self::Light => &Colors {
-                bg: "#f5f6f9",
-                top: "#f5f6f9",
-                side: "#eceff4",
+                bg: "#fafbfe",
+                top: "#eff2f8",
+                side: "#eff2f8",
                 card: "#ffffff",
-                hover: "#eef1f6",
+                hover: "#e8edf6",
                 elevated: "#ffffff",
-                field: "#f9fafc",
-                code_bg: "#f1f3f8",
+                field: "#ffffff",
+                code_bg: "#ffffff",
                 terminal: "#ffffff",
-                line: "#0f172a14",
-                border_strong: "#0f172a24",
-                text: "#151b26",
-                muted: "#5d677a",
-                accent: "#6d4aff",
-                soft: "#6d4aff16",
-                cta_bg: "#181d29",
-                cta_hover: "#272e40",
-                cta_pressed: "#0f131c",
+                line: "#d9deea",
+                border_strong: "#b2bdd1",
+                text: "#161e32",
+                muted: "#586680",
+                accent: "#6045bf",
+                soft: "#e9e5ff",
+                cta_bg: "#6147c7",
                 cta_text: "#ffffff",
-                danger_text: "#bf2640",
-                danger_bg: "#c8284312",
-                danger_hover: "#c8284322",
-                danger_border: "#c8284340",
-                green: "#158057",
-                amber: "#b86b00",
-                red: "#c82843",
-                blue: "#2563eb",
-                purple: "#6d4aff",
-                icon_hover: "#0f172a10",
-                input_selection: "#6d4aff33",
+                danger_text: "#b32643",
+                danger_bg: "#bb2948",
+                green: "#087254",
+                amber: "#8d5104",
+                red: "#b32643",
+                blue: "#215ca5",
+                purple: "#6045bf",
+                icon_hover: "#e8edf6",
+                input_selection: "#e9e5ff",
+                cta_hover: "#6f58cc",
+                cta_pressed: "#7a64d0",
+                danger_hover: "#a82541",
+                danger_border: "#bb2948",
             },
         }
+    }
+
+    pub fn secondary(self) -> gpui::Hsla {
+        Colors::color(match self {
+            Self::Ink => "#b1bbcd",
+            Self::Navy => "#b8cbe1",
+            Self::Light => "#43506a",
+        })
+    }
+    pub fn aqua(self) -> gpui::Hsla {
+        Colors::color(match self {
+            Self::Ink => "#63d5dc",
+            Self::Navy => "#6ce4e4",
+            Self::Light => "#096972",
+        })
+    }
+    pub fn scrim(self) -> gpui::Hsla {
+        Colors::color(if self == Self::Light {
+            "#15203861"
+        } else {
+            "#0306119c"
+        })
     }
 
     /// Existing chrome colors are semantic keys; translate all surfaces at paint time.
@@ -204,11 +226,10 @@ impl Theme {
                 let mut p = ColorPalette::default();
                 p.background = rgb(c.terminal);
                 p.foreground = rgb(c.text);
-                p.cursor_bg = rgb(c.text);
-                p.cursor_fg = rgb(c.terminal);
+                p.cursor_bg = rgb(c.accent);
+                p.cursor_fg = rgb(c.cta_text);
                 p.cursor_border = rgb(c.accent);
-                p.selection_bg =
-                    rgb(c.terminal).interpolate(rgb(c.accent), rgb(c.input_selection).3 as f64);
+                p.selection_bg = rgb(c.input_selection);
                 p.selection_fg = rgb(c.text);
                 p.scrollbar_thumb = rgb(c.muted);
                 p.split = rgb(c.line);
@@ -240,6 +261,9 @@ impl Theme {
 }
 
 impl Colors {
+    pub fn warning_fill(&self) -> gpui::Hsla {
+        Self::color(self.danger_text).opacity(0.09)
+    }
     pub fn color(value: &str) -> gpui::Hsla {
         let hex = value.trim_start_matches('#');
         let value = u32::from_str_radix(hex, 16).expect("invalid theme color");
@@ -270,10 +294,14 @@ mod tests {
         for theme in Theme::ALL {
             let c = theme.colors();
             let rgb = |s: &str| Colors::color(s).to_rgb();
+            let white = luminance(gpui::rgb(0xffffff));
+            for fill in [c.danger_bg, c.danger_hover] {
+                assert!((white + 0.05) / (luminance(rgb(fill)) + 0.05) >= 4.5);
+            }
             for (text, rest) in [
                 (c.muted, c.field),
                 (c.text, c.card),
-                (c.danger_text, c.danger_bg),
+                (c.danger_text, c.card),
             ] {
                 for background in [rest, c.hover] {
                     let a = luminance(rgb(text));

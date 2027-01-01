@@ -15,7 +15,11 @@ exclude = ["vendor/gpui"]
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
 
+[features]
+ux-audit = ["gpui/visual-test","dep:image"]
+
 [dependencies]
+image = { version="0.25", optional=true, default-features=false, features=["png"] }
 anyhow = "1"
 ring = "0.17"
 fastrand = "2"

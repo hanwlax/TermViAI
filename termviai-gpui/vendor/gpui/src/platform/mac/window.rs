@@ -1469,6 +1469,11 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().toggle_tab_bar_callback = Some(callback);
     }
 
+    #[cfg(all(feature = "visual-test", not(feature = "macos-blade")))]
+    fn render_test_image(&self, scene: &crate::Scene) -> image::RgbaImage {
+        objc::rc::autoreleasepool(|| self.0.lock().renderer.render_test_image(scene))
+    }
+
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
         this.renderer.draw(scene);

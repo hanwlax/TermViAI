@@ -439,7 +439,7 @@ impl AppView {
         for (id, hop) in saves {
             if let Err(e) = self.save_auth(id, hop, w, cx) {
                 if let Some(p) = self.panes.get_mut(&id) {
-                    p.error = format!("Connected; authentication not saved: {e:#}");
+                    p.error = format!("{}{e:#}", crate::notice_view::SAVE_ERROR);
                 }
             }
             changed = true;

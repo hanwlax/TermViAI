@@ -1,8 +1,8 @@
 //! Geometry shared by painting, scrolling, revealing and drag insertion.
 use gpui::{KeyBinding, NoAction};
 
-pub const TAB_WIDTH: f32 = 242.;
-pub const GAP: f32 = 6.;
+pub const TAB_WIDTH: f32 = 210.;
+pub const GAP: f32 = 4.;
 pub const STRIDE: f32 = TAB_WIDTH + GAP;
 pub const PICKER_CONTEXT: &str = "TermViAITabPicker";
 
@@ -42,21 +42,20 @@ pub struct Metrics {
 }
 impl Metrics {
     pub fn new(window: f32, count: usize) -> Self {
-        let content = if count == 0 {
-            0.
-        } else {
-            count as f32 * STRIDE - GAP
-        };
-        // Left padding 8, brand 152, add 30, drag space 26, controls 126,
-        // plus four 4px gaps. Overflow adds a 56px list button, its gap,
-        // and two 26px arrows with two 4px rail gaps.
-        let available = (window - 358.).max(0.);
+        Self::for_window(window, count, 204., false)
+    }
+    pub fn for_window(window: f32, count: usize, brand: f32, native_buttons: bool) -> Self {
+        let content = (count as f32 * STRIDE - GAP).max(0.);
+        // Brand, strip, add, drag region, picker, and (on Windows) three controls.
+        let tail = if native_buttons { 8. } else { 4. + 3. * 46. };
+        let fixed = 8. + brand + 4. * GAP + 30. + 26. + 28. + tail;
+        let available = (window - fixed).max(0.);
         let overflow = content > available;
         Self {
             overflow,
             content,
             viewport: if overflow {
-                (available - 120.).max(1.)
+                (available - 2. * (26. + GAP) - (56. - 28.)).max(1.)
             } else {
                 content
             },
@@ -127,7 +126,8 @@ mod tests {
         assert_eq!(Metrics::new(1280., 2).viewport, 2. * TAB_WIDTH + GAP);
         let m = Metrics::new(780., 16);
         assert!(m.overflow);
-        assert_eq!(m.viewport, 302.);
+        assert_eq!(m.viewport, 238.);
+        assert_eq!(Metrics::for_window(780., 16, 236., true).viewport, 340.);
         assert!(m.viewport >= TAB_WIDTH);
         assert_eq!(m.content, 16. * STRIDE - GAP);
         assert!(!Metrics::new(780., 0).overflow);

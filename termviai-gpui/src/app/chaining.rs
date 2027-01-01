@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct ChainEditor {
     pub(super) chain: Vec<String>,
     pub(super) picks: Option<Vec<String>>,
-    legacy: String,
+    pub(super) legacy: String,
 }
 
 impl AppView {
@@ -38,7 +38,7 @@ impl AppView {
         let c = self.col();
         let (background, border, icon, summary, badge) = match self.store.chain_hops(&target) {
             Ok(hops) if hops.is_empty() && f.legacy_jump.is_empty() => (
-                c.field,
+                c.card,
                 c.line,
                 c.muted,
                 self.muted("Direct connection"),
@@ -53,7 +53,7 @@ impl AppView {
                         .collect::<Vec<_>>()
                         .join(" → ");
                     (
-                        names,
+                        format!("This device → {names} → {}", target.label),
                         format!("{n} {}", if n == 1 { "hop" } else { "hops" }),
                     )
                 } else {
@@ -70,7 +70,7 @@ impl AppView {
                 )
             }
             Err(_) => (
-                c.danger_bg,
+                c.card,
                 c.danger_border,
                 c.danger_text,
                 self.muted("Chain needs attention")
@@ -84,60 +84,67 @@ impl AppView {
             ),
         };
         div()
+            .id("open-chain")
+            .w_full()
+            .min_w_0()
+            .h(px(76.))
+            .px_4()
+            .rounded(px(12.))
+            .bg(self.c(background))
+            .border_1()
+            .border_color(self.c(border))
             .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(self.muted("Host Chaining").text_size(px(12.)))
+            .items_center()
+            .gap_3()
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .hover(|d| d.bg(self.c(c.hover)).border_color(self.c(c.border_strong)))
+            .focus(|d| d.border_color(self.c(c.accent)))
+            .child(self.tinted_icon(
+                Icon::new(IconName::SquareTerminal).path("termviai/waypoints.svg"),
+                self.c(icon),
+            ))
             .child(
                 div()
-                    .id("open-chain")
-                    .w_full()
-                    .min_w_0()
-                    .h(px(36.))
-                    .px_3()
-                    .rounded(px(6.))
-                    .bg(self.c(background))
-                    .border_1()
-                    .border_color(self.c(border))
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .hover(|d| d.bg(self.c(c.hover)).border_color(self.c(c.border_strong)))
-                    .focus(|d| d.border_color(self.c(c.accent)))
+                    .flex_col()
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Host Chaining"))
                     .child(
-                        svg()
-                            .path("termviai/waypoints.svg")
-                            .size(px(15.))
-                            .flex_shrink_0()
-                            .text_color(self.c(icon)),
-                    )
-                    .child(summary.flex_1().min_w_0().truncate().text_size(px(12.5)))
-                    .children(badge.map(|b| b.flex_shrink_0()))
-                    .child(
-                        Icon::new(IconName::ChevronRight)
-                            .size(px(14.))
-                            .text_color(self.c(c.muted)),
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.edit_chain_form(
-                            |f| {
-                                f.chain_editor = Some(ChainEditor {
-                                    chain: f.chain.clone(),
-                                    picks: None,
-                                    legacy: f.legacy_jump.clone(),
-                                });
-                            },
-                            cx,
-                        )
-                    })),
+                        summary
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_size(px(12.))
+                            .line_height(px(18.)),
+                    ),
             )
+            .children(badge.map(|b| b.flex_shrink_0()))
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .size(px(14.))
+                    .text_color(self.c(c.muted)),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.edit_chain_form(
+                    |f| {
+                        f.chain_editor = Some(ChainEditor {
+                            chain: f.chain.clone(),
+                            picks: None,
+                            legacy: f.legacy_jump.clone(),
+                        });
+                    },
+                    cx,
+                )
+            }))
             .into_any_element()
     }
 
-    fn edit_chain_form(&mut self, edit: impl FnOnce(&mut Form), cx: &mut Context<Self>) {
+    pub(super) fn edit_chain_form(&mut self, edit: impl FnOnce(&mut Form), cx: &mut Context<Self>) {
         if let Some(f) = &mut self.drawer {
             edit(f);
         }
@@ -174,8 +181,17 @@ impl AppView {
         let library = self.store.chain_index();
         let mut body = div().flex().flex_col().gap_2();
         if let Some(picks) = &editor.picks {
-            body = body.child(self.muted("Select saved hosts in connection order."));
+            body = body
+                .gap_4()
+                .child(div().id("host-picker-search").child(self.picker_search(f)));
+            let query = self.input(f, "search", cx).trim().to_lowercase();
+            let mut choices = self.picker_list(300.);
+            let mut count = 0;
             for (index, host) in self.store.hosts.iter().enumerate() {
+                if !self.matches_host(host, &query, "") {
+                    continue;
+                }
+                count += 1;
                 let key = host.chain_key();
                 let selected = picks.iter().position(|k| k == &key);
                 let mut preview = target.clone();
@@ -204,37 +220,40 @@ impl AppView {
                         format!("Inherits {inherited}")
                     }
                 };
-                body = body.child(
-                    self.choice(
-                        &format!("chain-host-{index}"),
-                        &host.label,
-                        &detail,
-                        selected.is_some(),
-                    )
-                    .when(!enabled, |d| d.opacity(0.55).cursor_default())
-                    .when(enabled, |d| {
-                        d.focusable()
-                            .tab_stop(true)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.edit_chain_form(
-                                    |f| {
-                                        if let Some(picks) =
-                                            f.chain_editor.as_mut().and_then(|e| e.picks.as_mut())
-                                        {
-                                            if let Some(pos) = picks.iter().position(|k| k == &key)
+                choices = choices.child(
+                    self.host_choice(("chain-host", index), host, detail, selected.is_some())
+                        .when(!enabled, |d| d.opacity(0.55).cursor_default())
+                        .when(enabled, |d| {
+                            d.focusable().tab_stop(true).on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.edit_chain_form(
+                                        |f| {
+                                            if let Some(picks) = f
+                                                .chain_editor
+                                                .as_mut()
+                                                .and_then(|e| e.picks.as_mut())
                                             {
-                                                picks.remove(pos);
-                                            } else {
-                                                picks.push(key.clone());
+                                                if let Some(pos) =
+                                                    picks.iter().position(|k| k == &key)
+                                                {
+                                                    picks.remove(pos);
+                                                } else {
+                                                    picks.push(key.clone());
+                                                }
                                             }
-                                        }
-                                    },
-                                    cx,
-                                )
-                            }))
-                    }),
+                                        },
+                                        cx,
+                                    )
+                                },
+                            ))
+                        }),
                 );
             }
+            body = if count > 0 {
+                body.child(choices)
+            } else {
+                body.child(self.muted("No available hosts match"))
+            };
             let mut preview = target.clone();
             preview.chain = picks.iter().chain(&editor.chain).cloned().collect();
             if let Ok(hops) = library.hops(&preview) {
@@ -246,18 +265,7 @@ impl AppView {
                 body = body.child(self.muted(names));
             }
         } else {
-            body = body.child(self.button("chain-add", "Add a Host").on_click(cx.listener(
-                |s, _, _, cx| {
-                    s.edit_chain_form(
-                        |f| {
-                            if let Some(e) = &mut f.chain_editor {
-                                e.picks = Some(vec![])
-                            }
-                        },
-                        cx,
-                    )
-                },
-            )));
+            body = body.child(self.muted("Select saved hosts in connection order."));
             if !editor.legacy.is_empty() {
                 body = body.child(self.muted(format!(
                     "Current OpenSSH hop: {} · Adding a saved host replaces this hop.",
@@ -266,6 +274,44 @@ impl AppView {
             }
             match library.hops(&target) {
                 Ok(hops) => {
+                    let labels = std::iter::once("This device")
+                        .chain(hops.iter().map(|(host, _)| host.label.as_str()))
+                        .chain(std::iter::once(target.label.as_str()))
+                        .collect::<Vec<_>>();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .py_2()
+                            .children(labels.iter().copied().enumerate().map(|(i, name)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .max_w_full()
+                                    .when(i > 0, |d| {
+                                        d.child(Icon::new(IconName::ChevronRight).size(px(14.)))
+                                    })
+                                    .child(
+                                        Icon::new(if i == 0 {
+                                            IconName::SquareTerminal
+                                        } else {
+                                            IconName::Replace
+                                        })
+                                        .when(i > 0, |icon| {
+                                            icon.path(if i + 1 < labels.len() {
+                                                "termviai/waypoints.svg"
+                                            } else {
+                                                "termviai/server.svg"
+                                            })
+                                        })
+                                        .size(px(14.)),
+                                    )
+                                    .child(self.muted(name.to_owned()).min_w_0().truncate())
+                            })),
+                    );
                     for (index, (host, owner)) in hops.into_iter().enumerate() {
                         let key = host.chain_key();
                         let row = self.chain_row(
@@ -274,10 +320,11 @@ impl AppView {
                                 .map(|p| format!("Inherited from {}", p.label))
                                 .unwrap_or_else(|| "Selected host".into()),
                         );
-                        body = body
-                            .child(row.when(owner.is_none(), |d| {
-                                d.child(self.close(("remove-chain-hop", index)).on_click(
-                                    cx.listener(move |s, _, _, cx| {
+                        body = body.child(row.when(owner.is_none(), |d| {
+                            d.child(
+                                self.close(("remove-chain-hop", index))
+                                    .size(px(28.))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
                                         s.edit_chain_form(
                                             |f| {
                                                 if let Some(e) = &mut f.chain_editor {
@@ -286,16 +333,9 @@ impl AppView {
                                             },
                                             cx,
                                         )
-                                    }),
-                                ))
-                            }))
-                            .child(
-                                div().flex().justify_center().child(
-                                    Icon::new(IconName::ArrowDown)
-                                        .size(px(15.))
-                                        .text_color(self.c(self.col().muted)),
-                                ),
-                            );
+                                    })),
+                            )
+                        }));
                     }
                 }
                 Err(err) => {
@@ -305,24 +345,26 @@ impl AppView {
                     )
                 }
             }
-            body = body.child(self.chain_row(&target, "Destination".into()));
-            if !editor.chain.is_empty() || !editor.legacy.is_empty() {
-                body = body.child(
-                    self.danger_button("clear-chain", "Clear chain")
-                        .text_color(self.c(self.col().red))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.edit_chain_form(
-                                |f| {
-                                    if let Some(e) = &mut f.chain_editor {
-                                        e.chain.clear();
-                                        e.legacy.clear();
-                                    }
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
+            body = body.child(
+                self.chain_row(&target, "Destination".into())
+                    .mt(px(-7.))
+                    .mb(px(7.)),
+            );
+            body = body.child(
+                self.button("chain-add", "Add a Host")
+                    .flex_row_reverse()
+                    .child(Icon::new(IconName::Plus).size(px(16.)))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.edit_chain_form(
+                            |f| {
+                                if let Some(e) = &mut f.chain_editor {
+                                    e.picks = Some(vec![])
+                                }
+                            },
+                            cx,
+                        )
+                    })),
+            );
         }
         body.into_any_element()
     }
@@ -331,23 +373,30 @@ impl AppView {
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_3()
             .rounded_md()
             .bg(self.c(self.col().card))
             .border_1()
             .border_color(self.c(self.col().line))
-            .p_3()
-            .child(Icon::new(IconName::SquareTerminal).size(px(18.)))
+            .px(px(14.))
+            .py_2()
+            .child(self.tinted_icon(
+                Icon::new(IconName::SquareTerminal).path("termviai/server.svg"),
+                self.c(self.col().accent),
+            ))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(host.label.clone())
-                    .when(!host.address.is_empty(), |d| {
-                        d.child(self.mono(host.endpoint()).truncate())
-                    }),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().truncate().child(host.label.clone()))
+                    .child(
+                        self.muted(format!("{detail} · {}", host.endpoint()))
+                            .truncate(),
+                    ),
             )
-            .child(self.badge(detail).min_w_0().truncate())
     }
 }
 
@@ -386,8 +435,8 @@ impl AppView {
         let mut row = div()
             .flex()
             .w_full()
-            .py_2()
-            .when(vertical, |d| d.flex_col());
+            .when(vertical, |d| d.flex_col().py_2())
+            .when(!vertical, |d| d.flex_wrap().items_center().gap_2());
         let active = view.hop + 1;
         let failed_hop = matches!(view.phase, Phase::Failed | Phase::Closed)
             || (view.phase == Phase::Waiting && !view.error.is_empty());
@@ -429,6 +478,48 @@ impl AppView {
             } else {
                 "Waiting"
             };
+            if !vertical {
+                let icon = if index == 0 {
+                    Icon::new(IconName::SquareTerminal)
+                } else if index < pane.session.route.len() {
+                    Icon::new(IconName::Replace).path("termviai/waypoints.svg")
+                } else {
+                    Icon::new(IconName::SquareTerminal).path("termviai/server.svg")
+                };
+                let text = if index == 0 { "This device" } else { name };
+                let tip = format!("{text} · {status}");
+                row = row.child(
+                    div()
+                        .id(("route-hop", index))
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(index > 0, |d| {
+                            d.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(14.))
+                                    .text_color(self.c(colors.muted)),
+                            )
+                        })
+                        .child(icon.size(px(14.)).text_color(fill))
+                        .child(
+                            self.muted(text.to_owned())
+                                .text_color(if current {
+                                    fill
+                                } else {
+                                    self.theme.secondary()
+                                })
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| gpui_component::tooltip::Tooltip::new(tip.clone()))
+                                .into()
+                        }),
+                );
+                continue;
+            }
             // Both halves of a link take their color from the destination hop.
             let half = |destination: usize, packet: bool| {
                 let rail = div()

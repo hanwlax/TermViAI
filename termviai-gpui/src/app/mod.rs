@@ -3,6 +3,8 @@ mod chaining;
 mod chrome;
 mod closing;
 use closing::{ClosePlan, Scope};
+#[cfg(all(feature = "ux-audit", target_os = "macos"))]
+mod audit;
 mod forms;
 mod monitor_panel;
 mod monitor_view;
@@ -11,6 +13,7 @@ mod palette;
 mod recovery;
 mod shortcut_settings;
 mod states;
+mod style;
 mod tabs;
 mod validation;
 mod workspace;
@@ -215,6 +218,7 @@ pub struct Form {
     password_preview: Option<(Entity<InputState>, Instant)>,
     mode: Authentication,
     keychain: bool,
+    credentials_expanded: bool,
     key: String,
     identity: String,
     group: String,
@@ -328,6 +332,7 @@ pub struct AppView {
     drawer: Option<Form>,
     menu: Option<(MenuKind, Point<Pixels>)>,
     confirm: Option<Confirm>,
+    show_close_progress: bool,
     closing: Vec<(ClosePlan, Instant)>,
     focus: FocusHandle,
     drag_source: Option<Drag>,
@@ -337,7 +342,7 @@ pub struct AppView {
     tab_rail: tabs::TabRail,
     tab_search: Entity<InputState>,
     shortcut_keys_down: HashSet<String>,
-    toast: Option<(u64, String)>,
+    toast: Option<(u64, String, IconName)>,
     toast_epoch: u64,
     palette: Option<palette::CommandPalette>,
     tab_picker: bool,
@@ -349,6 +354,8 @@ pub struct AppView {
     monitor_search: Entity<InputState>,
     monitor_group: Option<String>,
     monitor_detail: Option<(usize, Option<u32>, Option<u32>)>,
+    #[cfg(all(feature = "ux-audit", target_os = "macos"))]
+    preview_fixture: bool,
     monitor_reason: Option<usize>,
     monitor_technical: bool,
     forward_filter: ForwardFilter,
@@ -433,7 +440,7 @@ impl AppView {
             Settings::default()
         });
         let hosts_search =
-            Self::page_search_input(Page::Hosts, "Search hosts or user@host", window, cx);
+            Self::page_search_input(Page::Hosts, "Search by host, address or group", window, cx);
         let new_tab_search = Self::page_search_input(
             Page::NewTab,
             "Find a workspace, host or user@hostname",
@@ -522,6 +529,7 @@ impl AppView {
             drawer: None,
             menu: None,
             confirm: None,
+            show_close_progress: false,
             closing: Vec::new(),
             focus: cx.focus_handle(),
             drag_source: None,
@@ -539,10 +547,12 @@ impl AppView {
             monitor: monitor::Monitor::load(),
             monitor_terminals: Vec::new(),
             monitor_active_terminal: None,
-            monitor_terminal_ratio: 0.44,
+            monitor_terminal_ratio: 0.425,
             monitor_search,
             monitor_group: None,
             monitor_detail: None,
+            #[cfg(all(feature = "ux-audit", target_os = "macos"))]
+            preview_fixture: false,
             monitor_reason: None,
             monitor_technical: false,
             expanded_process: None,
@@ -616,7 +626,7 @@ impl AppView {
     fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast_epoch += 1;
         let epoch = self.toast_epoch;
-        self.toast = Some((epoch, msg.into()));
+        self.toast = Some((epoch, msg.into(), IconName::Info));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -659,7 +669,8 @@ impl AppView {
         );
         let c = theme.colors();
         let native = gpui_component::Theme::global_mut(cx);
-        native.colors.background = Colors::color(c.bg);
+        native.font_family = "Roboto".into();
+        native.colors.background = Colors::color(c.field);
         native.colors.foreground = Colors::color(c.text);
         native.colors.input = Colors::color(c.border_strong);
         native.colors.popover = Colors::color(c.elevated);
@@ -690,29 +701,40 @@ impl AppView {
         cx.notify();
     }
     fn button(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        self.button_base(id, label)
+            .hover(|s| s.bg(self.c(self.col().hover)))
+    }
+    fn button_base(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(id)
             .flex()
             .items_center()
             .justify_center()
             .gap_2()
-            .px_3()
-            .h(px(32.))
+            .px(px(14.))
+            .h(px(36.))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .font_weight(FontWeight::MEDIUM)
             .flex_shrink_0()
-            .rounded_md()
-            .bg(self.c(self.col().card))
+            .rounded(px(8.))
+            .bg(self.glass())
             .border_1()
-            .border_color(self.c(self.col().line))
+            .border_color(self.c(self.col().text).opacity(0.15))
             .cursor_pointer()
-            .hover(|s| s.bg(self.c(self.col().hover)))
-            .child(label.into())
+            .when(!label.is_empty(), |d| d.child(label))
     }
     fn primary_button(
         &self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        self.button(id, label)
+        self.button_base(id, label)
             .bg(self.c(self.col().cta_bg))
             .border_color(transparent_black())
             .text_color(self.c(self.col().cta_text))
@@ -725,7 +747,7 @@ impl AppView {
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        self.button(id, label)
+        self.button_base(id, label)
             .bg(transparent_black())
             .border_0()
             .text_color(self.c(self.col().muted))
@@ -739,16 +761,17 @@ impl AppView {
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        self.button(id, label)
+        self.button_base(id, label)
             .bg(self.c(self.col().danger_bg))
             .border_color(self.c(self.col().danger_border))
-            .text_color(self.c(self.col().danger_text))
+            .text_color(white())
             .hover(|d| d.bg(self.c(self.col().danger_hover)))
     }
     fn segments(&self) -> Div {
         div()
             .flex()
             .flex_wrap()
+            .gap(px(2.))
             .p(px(3.))
             .rounded(px(8.))
             .border_1()
@@ -762,29 +785,30 @@ impl AppView {
         selected: bool,
     ) -> Stateful<Div> {
         self.ghost_button(id, label)
-            .h(px(26.))
-            .px_2()
+            .h(px(28.))
+            .rounded(px(6.))
+            .px(px(11.))
             .border_1()
             .border_color(transparent_black())
             .when(selected, |d| {
-                d.bg(self.c(self.col().card))
-                    .border_color(self.c(self.col().border_strong))
-                    .text_color(self.c(self.col().text))
-                    .shadow_sm()
+                d.bg(self.selection())
+                    .border_color(self.c(self.col().accent).opacity(0.16))
+                    .text_color(self.c(self.col().accent))
             })
     }
     fn mono(&self, label: impl Into<SharedString>) -> Div {
         self.muted(label).font_family("JetBrains Mono")
     }
     fn badge(&self, label: impl Into<SharedString>) -> Div {
-        self.mono(label)
-            .text_size(px(11.))
+        self.muted(label)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.theme.secondary())
+            .line_height(px(16.))
             .whitespace_nowrap()
-            .px_2()
-            .rounded_full()
-            .bg(self.c(self.col().field))
-            .border_1()
-            .border_color(self.c(self.col().line))
+            .px(px(7.))
+            .py(px(2.))
+            .rounded(px(5.))
+            .bg(self.c(self.col().hover))
     }
     fn section_label(&self, label: impl Into<SharedString>) -> Div {
         self.muted(label)
@@ -793,7 +817,7 @@ impl AppView {
     }
     fn status_dot(&self, color: &str) -> Div {
         div()
-            .size(px(6.))
+            .size(px(7.))
             .flex_shrink_0()
             .rounded_full()
             .bg(self.c(color))
@@ -818,27 +842,29 @@ impl AppView {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(26.))
+            .size(px(24.))
             .flex_shrink_0()
             .cursor_pointer()
             .hover(|s| s.text_color(self.c(self.col().red)))
             .child(
                 svg()
                     .path("icons/close.svg")
-                    .size(px(15.))
+                    .size(px(16.))
                     .text_color(self.c(self.col().muted))
                     .group_hover("close-control", |s| s.text_color(self.c(self.col().red))),
             )
     }
     fn title(&self, label: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(20.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(26.))
+            .line_height(px(34.))
+            .font_weight(FontWeight::BOLD)
             .child(label.into())
     }
     fn muted(&self, label: impl Into<SharedString>) -> Div {
         div()
             .text_size(px(12.))
+            .line_height(px(18.))
             .text_color(self.c(self.col().muted))
             .child(label.into())
     }
@@ -847,7 +873,7 @@ impl AppView {
             .path("termviai/broadcast.svg")
             .size(px(17.))
             .text_color(self.c(if on {
-                self.col().accent
+                self.col().amber
             } else {
                 self.col().muted
             }))

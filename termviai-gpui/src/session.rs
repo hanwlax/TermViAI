@@ -149,6 +149,8 @@ pub struct Session {
     pub id: usize,
     pub host: Option<Host>,
     pub state: Arc<Mutex<State>>,
+    #[cfg(feature = "ux-audit")]
+    pub preview: Mutex<Option<authentication::View>>,
     pub auth: Arc<Control>,
     pub route: Vec<Host>,
     pub revision: Arc<AtomicU64>,
@@ -328,6 +330,8 @@ impl Session {
                 notifications: notices,
                 broadcast_filter: filter,
             })),
+            #[cfg(feature = "ux-audit")]
+            preview: Mutex::new(None),
             auth: Control::new(),
             revision: Arc::new(AtomicU64::new(0)),
             follow: AtomicU64::new(0),
@@ -336,6 +340,10 @@ impl Session {
             pending_size: pending_size.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
         });
+        #[cfg(feature = "ux-audit")]
+        if matches!(intent, Intent::Offline(_, "Visual fixture")) {
+            return s;
+        }
         let weak = Arc::downgrade(&s);
         let control = s.auth.clone();
         let cancelled = s.cancel.clone();
@@ -537,6 +545,13 @@ impl Session {
         self.tx
             .try_send(Request::Terminate)
             .context("Terminal queue unavailable")
+    }
+    pub fn auth_view(&self) -> authentication::View {
+        #[cfg(feature = "ux-audit")]
+        if let Some(v) = self.preview.lock().unwrap().clone() {
+            return v;
+        }
+        self.auth.view()
     }
     pub fn status(&self) -> PaneStatus {
         let state = self.state.lock().unwrap();

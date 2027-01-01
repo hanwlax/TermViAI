@@ -4,7 +4,7 @@ impl AppView {
     pub(super) fn prepare_auth(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.panes.keys().copied().collect();
         for id in ids {
-            let v = self.panes[&id].session.auth.view();
+            let v = self.panes[&id].session.auth_view();
             if matches!(v.phase, Phase::Waiting | Phase::Challenge)
                 && self.panes[&id]
                     .form
@@ -138,7 +138,18 @@ impl AppView {
         cx.notify();
     }
     fn auth_card(&self, view: &authentication::View, content: Div, footer: Div) -> Div {
-        let footer = footer.mt_3();
+        // Keep space around a single prompt. Expanded logs, fingerprints and
+        // credential fields already provide their own vertical separation.
+        let dense = matches!(view.phase, Phase::Waiting | Phase::Verify) || view.retry_hop;
+        let footer = footer.mt(px(if view.phase == Phase::Waiting {
+            16.
+        } else if view.phase == Phase::Verify {
+            16.
+        } else if dense {
+            8.
+        } else {
+            14.
+        }));
         #[cfg(test)]
         let footer = footer
             .id("auth-footer")
@@ -149,25 +160,20 @@ impl AppView {
         div()
             .flex_1()
             .min_w_0()
-            .max_w(px(440.))
-            .when(
-                matches!(
-                    view.phase,
-                    Phase::Verify | Phase::Waiting | Phase::Challenge
-                ),
-                |d| {
-                    d.p_3()
-                        .rounded(px(10.))
-                        .bg(self.c(self.col().card))
-                        .border_1()
-                        .border_color(self.c(if view.host_key_changed {
-                            self.col().danger_border
-                        } else {
-                            self.col().line
-                        }))
-                },
-            )
+            .max_w(px(520.))
+            .p(px(16.))
+            .rounded(px(12.))
+            .bg(self.c(self.col().card))
+            .border_1()
+            .border_color(self.c(if view.host_key_changed {
+                self.col().danger_border
+            } else {
+                self.col().line
+            }))
             .child(content)
+            .when(matches!(view.phase, Phase::Trying | Phase::Opening), |d| {
+                d.pb(px(30.))
+            })
             .when(
                 matches!(
                     view.phase,
@@ -182,8 +188,19 @@ impl AppView {
     }
     pub(super) fn auth_view(&self, id: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.panes[&id];
-        let view = p.session.auth.view();
+        let view = p.session.auth_view();
+        let busy = p
+            .session
+            .remote
+            .busy
+            .load(std::sync::atomic::Ordering::Acquire)
+            && p.session.remote.ticket().is_some()
+            && matches!(view.phase, Phase::Failed | Phase::Closed);
         let title = match view.phase {
+            _ if busy => "Session in use",
+            Phase::Failed | Phase::Closed if p.session.remote.ticket().is_some() => {
+                "Connection interrupted"
+            }
             Phase::Verify if view.host_key_changed => "SSH host key changed",
             Phase::Verify => "Verify SSH host",
             Phase::Challenge => "Additional authentication",
@@ -194,49 +211,96 @@ impl AppView {
             _ if view.authenticated => "Opening shell…",
             _ => "Connecting…",
         };
+        let checking = matches!(view.phase, Phase::Trying | Phase::Opening);
+        let verified = view.phase == Phase::Verify && !view.host_key_changed;
+        let glyph = if checking {
+            Icon::new(IconName::LoaderCircle)
+        } else if verified {
+            Icon::new(IconName::CircleCheck).path("termviai/shield.svg")
+        } else {
+            Icon::new(IconName::TriangleAlert)
+        };
         let status = div()
             .w_full()
             .min_w_0()
             .flex()
-            .flex_col()
             .items_center()
-            .gap_1()
+            .gap(px(10.))
+            .pt(px(if view.phase == Phase::Verify || p.show_auth_logs {
+                18.
+            } else {
+                18.
+            }))
+            .border_t_1()
+            .border_color(self.c(self.col().line))
+            .child(self.tinted_icon(
+                glyph,
+                self.c(if checking || verified {
+                    self.col().accent
+                } else {
+                    self.col().amber
+                }),
+            ))
             .child(
                 div()
-                    .text_center()
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .when_some(p.session.route.get(view.hop), |d, h| {
-                d.child(
-                    self.mono(format!(
-                        "Hop {} of {} · {}",
-                        view.hop + 1,
-                        p.session.route.len(),
-                        h.endpoint()
-                    ))
-                    .text_center(),
-                )
-            })
-            .when(view.phase == Phase::Trying && !view.label.is_empty(), |d| {
-                d.child(self.muted(format!("Trying {}", view.label)).text_center())
-            });
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.section_title(title))
+                    .when_some(p.session.route.get(view.hop), |d, h| {
+                        let endpoint = if h.username.is_empty() {
+                            h.endpoint()
+                        } else {
+                            format!("{}@{}", h.username, h.endpoint())
+                        };
+                        d.child(self.muted(format!(
+                            "Hop {} of {} · {endpoint}",
+                            view.hop + 1,
+                            p.session.route.len()
+                        )))
+                    }),
+            );
         let mut content = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(self.route_progress(p, &view))
-            .child(status);
+            .child(
+                status.when(p.show_auth_logs && view.phase != Phase::Verify, |d| {
+                    d.mb(px(-4.))
+                }),
+            )
+            .when(view.phase == Phase::Trying, |d| {
+                d.child(if view.label.is_empty() {
+                    "Opening secure connection…".to_owned()
+                } else {
+                    format!("Trying {}", view.label)
+                })
+            });
         if !p.error.is_empty() {
             content = content.child(self.notice("Connection error", p.error.clone()));
         }
+        if view.phase == Phase::Waiting {
+            if let Some(f) = &p.form {
+                content = content.child(self.form_content(f, Some(id), cx));
+            }
+        }
         if view.phase == Phase::Verify {
             content = content
+                .child(self.info_line(
+                    "Compare the fingerprint with one from a trusted source.",
+                    self.c(if view.host_key_changed {
+                        self.col().red
+                    } else {
+                        self.col().blue
+                    }),
+                ))
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(440.))
+                        .max_w(px(520.))
                         .min_w_0()
                         .p_3()
                         .rounded_md()
@@ -244,31 +308,34 @@ impl AppView {
                         .border_1()
                         .border_color(self.c(self.col().line))
                         .when(view.host_key_changed, |d| {
-                            d.bg(self.c(self.col().danger_bg))
+                            d.bg(self.col().warning_fill())
                                 .border_color(self.c(self.col().danger_border))
                         })
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_0()
+                        .py(px(10.))
                         .children(view.error.lines().map(|line| {
                             self.mono(line.to_owned())
                                 .min_w_0()
                                 .text_color(self.c(self.col().text))
                         })),
-                )
-                .child(self.muted("Compare the fingerprint with one from a trusted source."));
+                );
+        } else if busy {
+            content = content.child(self.info_line(
+                "Another client is attached to this session.",
+                self.c(self.col().amber),
+            ));
         } else if !view.error.is_empty() {
             let label = if p.host.is_some() {
                 "SSH connection error"
             } else {
                 "Local terminal error"
             };
-            content = content.child(self.notice(label, view.error.clone()));
-        }
-        if view.phase == Phase::Waiting {
-            if let Some(f) = &p.form {
-                content = content.child(self.form_content(f, Some(id), cx));
-            }
+            content = content.child(
+                self.info_line(format!("{label} · {}", view.error), self.c(self.col().red))
+                    .when(view.phase == Phase::Waiting, |d| d.mt(px(-4.))),
+            );
         }
         if view.phase == Phase::Challenge {
             if let Some(f) = &p.form {
@@ -281,7 +348,10 @@ impl AppView {
                             .child(self.muted(
                                 view.prompts.get(i).map(|v| v.0.clone()).unwrap_or_default(),
                             ))
-                            .child(Input::new(field)),
+                            .child(Input::new(field).min_h(px(38.)).when(
+                                view.prompts.get(i).is_some_and(|(_, echo)| !*echo),
+                                |input| input.suffix(self.reveal_control(field)),
+                            )),
                     );
                 }
             }
@@ -292,30 +362,21 @@ impl AppView {
             ("Show logs", IconName::ChevronDown)
         };
         content = content.child(
-            div()
-                .flex()
-                .justify_center()
-                .when(matches!(view.phase, Phase::Trying | Phase::Opening), |d| {
-                    d.pt_2()
-                })
-                .child(
-                    self.button(("hop-logs", id), logs_label)
-                        .h(px(26.))
-                        .rounded_full()
-                        .gap_1()
-                        .text_size(px(12.))
-                        .hover(|d| {
-                            d.bg(self.c(self.col().hover))
-                                .border_color(self.c(self.col().border_strong))
-                        })
-                        .child(Icon::new(logs_icon).size(px(13.)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(p) = s.panes.get_mut(&id) {
-                                p.show_auth_logs = !p.show_auth_logs;
-                            }
-                            cx.notify();
-                        })),
-                ),
+            div().flex().justify_center().child(
+                self.ghost_button(("hop-logs", id), logs_label)
+                    .w_full()
+                    .h(px(30.))
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .flex_row_reverse()
+                    .child(Icon::new(logs_icon).size(px(16.)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(p) = s.panes.get_mut(&id) {
+                            p.show_auth_logs = !p.show_auth_logs;
+                        }
+                        cx.notify();
+                    })),
+            ),
         );
         if p.show_auth_logs {
             content = content.child(
@@ -341,13 +402,19 @@ impl AppView {
         let mut footer = div()
             .flex()
             .flex_wrap()
-            .justify_center()
+            .justify_end()
             .gap_2()
             .flex_shrink_0();
         match view.phase {
             Phase::Verify => {
                 let control = p.session.auth.clone();
                 let revision = view.revision;
+                let reject = p.session.auth.clone();
+                footer = footer.child(self.ghost_button(("reject-host", id), "Cancel").on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.notify_error(reject.answer_host(revision, false), cx);
+                    }),
+                ));
                 let action = if view.host_key_changed {
                     "Replace key & Connect"
                 } else {
@@ -364,12 +431,6 @@ impl AppView {
                         s.notify_error(r, cx);
                     })),
                 );
-                let reject = p.session.auth.clone();
-                footer = footer.child(self.ghost_button(("reject-host", id), "Cancel").on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.notify_error(reject.answer_host(revision, false), cx);
-                    }),
-                ));
             }
             Phase::Waiting | Phase::Challenge => {
                 footer = footer.child(
@@ -383,6 +444,21 @@ impl AppView {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.submit_auth(id, cx))),
                 )
+            }
+            _ if busy => {
+                footer = footer
+                    .child(
+                        self.button(("plain-ssh", id), "Open ordinary SSH")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.open_remote(id, Intent::Plain, w, cx)
+                            })),
+                    )
+                    .child(
+                        self.primary_button(("take-over", id), "Take over session")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.restart_with_control(id, true, w, cx)
+                            })),
+                    );
             }
             Phase::Failed if view.retry_hop => {
                 footer = footer.child(
@@ -406,7 +482,8 @@ impl AppView {
         let card_row = div()
             .min_w_0()
             .flex()
-            .items_center()
+            .items_start()
+            .pt(px(26.))
             .justify_center()
             .child(self.auth_card(&view, content, footer));
         #[cfg(test)]
@@ -487,13 +564,14 @@ impl AppView {
         let status = counts.status();
         let reconnect = |cx: &Context<Self>| {
             self.button("reconnect-offline", "Reconnect offline")
+                .h(px(28.))
                 .on_click(cx.listener(move |s, _, w, cx| s.reconnect(tab_id, w, cx)))
         };
         let mut page = div().flex_1().min_h_0().min_w_0().flex().flex_col().child(
             div()
                 .flex_1()
                 .min_h_0()
-                .p_2()
+                .p(px(6.))
                 .child(self.layout_view(&layout, tab_id, vec![], cx)),
         );
         if count > 1 {
@@ -516,7 +594,7 @@ impl AppView {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(10.))
                     .overflow_x_scroll()
                     .children(ids.iter().map(|id| {
                         let id = *id;
@@ -543,21 +621,22 @@ impl AppView {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_2()
+                            .gap(px(6.))
+                            .px(px(10.))
                             .rounded_md()
                             .border_1()
                             .border_color(if on {
-                                self.c(self.col().accent)
+                                self.c(self.col().amber)
                             } else {
                                 self.c(self.col().line)
                             })
                             .bg(if on {
-                                self.c(self.col().soft)
+                                self.col().warning_fill()
                             } else {
                                 gpui::transparent_black()
                             })
-                            .text_size(px(14.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(self.c(if on {
                                 self.col().text
                             } else {
@@ -569,27 +648,18 @@ impl AppView {
                                     .border_color(self.c(self.col().muted))
                             })
                             .child(
-                                div()
-                                    .size(px(14.))
-                                    .flex_shrink_0()
-                                    .border_1()
-                                    .rounded(px(3.))
-                                    .border_color(self.c(if on {
-                                        self.col().accent
-                                    } else {
-                                        self.col().muted
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(on, |d| {
-                                        d.child(
-                                            svg()
-                                                .path("icons/check.svg")
-                                                .size(px(12.))
-                                                .text_color(self.c(self.col().accent)),
-                                        )
-                                    }),
+                                Icon::new(if on {
+                                    IconName::CircleCheck
+                                } else {
+                                    IconName::SquareTerminal
+                                })
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .text_color(self.c(if on {
+                                    self.col().amber
+                                } else {
+                                    self.col().muted
+                                })),
                             )
                             .child(div().min_w_0().truncate().child(label))
                             .when(status != PaneStatus::Online, |d| {
@@ -617,8 +687,8 @@ impl AppView {
                                 .h(px(49.))
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px_3()
+                                .gap(px(10.))
+                                .px(px(14.))
                                 .bg(self.c(self.col().top))
                                 .border_t_1()
                                 .border_color(self.c(self.col().line))
@@ -630,7 +700,7 @@ impl AppView {
                                         .on_mouse_down(MouseButton::Left, preserve_input_focus)
                                         .flex_shrink_0()
                                         .h(px(30.))
-                                        .px_2()
+                                        .px(px(11.))
                                         .flex()
                                         .items_center()
                                         .rounded_md()
@@ -649,11 +719,11 @@ impl AppView {
             return page
                 .child(
                     div()
-                        .h(px(28.))
+                        .h(px(34.))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(3.))
+                        .gap(px(10.))
                         .px_2()
                         .bg(self.c(self.col().top))
                         .border_t_1()
@@ -662,7 +732,7 @@ impl AppView {
                             div()
                                 .id(("broadcast-power", tab_id))
                                 .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                                .size(px(27.))
+                                .size(px(28.))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
@@ -680,11 +750,11 @@ impl AppView {
                                 .id(("broadcast-expand", tab_id))
                                 .on_mouse_down(MouseButton::Left, preserve_input_focus)
                                 .min_w_0()
-                                .h(px(22.))
+                                .h(px(30.))
                                 .bg(self.c(self.col().card))
                                 .border_1()
                                 .border_color(self.c(self.col().line))
-                                .px(px(8.))
+                                .px(px(10.))
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -703,7 +773,7 @@ impl AppView {
                                     } else {
                                         IconName::ChevronUp
                                     })
-                                    .size(px(14.))
+                                    .size(px(16.))
                                     .text_color(self.c(self.col().muted)),
                                 )
                                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -719,9 +789,14 @@ impl AppView {
                                     "restore-zoom",
                                     format!("Zoomed (1/{count}) · Restore"),
                                 )
-                                .h(px(22.))
-                                .rounded_full()
-                                .text_size(px(11.))
+                                .h(px(30.))
+                                .px(px(10.))
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .bg(self.selection())
+                                .text_color(self.c(self.col().accent))
+                                .flex_row_reverse()
+                                .child(Icon::new(IconName::Minimize).size(px(16.)))
                                 .on_mouse_down(MouseButton::Left, preserve_input_focus)
                                 .on_click(cx.listener(
                                     move |s, _, w, cx| s.toggle_zoom(tab_id, pane, w, cx),
@@ -730,8 +805,12 @@ impl AppView {
                         })
                         .child(div().flex_1())
                         .child(
-                            self.badge(counts.label())
-                                .text_color(self.c(self.status_color(status))),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(self.status_dot(self.status_color(status)))
+                                .child(self.muted(counts.label())),
                         )
                         .when(counts.offline > 0, |d| d.child(reconnect(cx))),
                 )
@@ -739,18 +818,28 @@ impl AppView {
         }
         page.child(
             div()
-                .min_h(px(28.))
+                .min_h(px(34.))
+                .bg(self.c(self.col().top))
                 .border_t_1()
                 .border_color(self.c(self.col().line))
-                .when(counts.offline > 0, |d| d.py(px(8.)))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_3()
                 .px_3()
+                .child(div().flex_1())
+                .child(self.status_dot(self.status_color(status)))
                 .child(
                     self.muted(match status {
-                        PaneStatus::Online => "Connected · SSH / PTY",
+                        PaneStatus::Online
+                            if ids
+                                .first()
+                                .and_then(|id| self.panes.get(id))
+                                .is_some_and(|p| p.host.is_none()) =>
+                        {
+                            "Local · PTY"
+                        }
+                        PaneStatus::Online => "Connected · SSH",
                         PaneStatus::Connecting => "Connecting…",
                         PaneStatus::Offline => "Offline",
                     })
@@ -758,7 +847,6 @@ impl AppView {
                         d.text_color(self.c(self.status_color(status)))
                     }),
                 )
-                .child(div().flex_1())
                 .when(counts.offline > 0, |d| d.child(reconnect(cx))),
         )
         .into_any_element()
@@ -817,7 +905,7 @@ impl AppView {
                 a.push(false);
                 let mut b = path.clone();
                 b.push(true);
-                const GUTTER: f32 = 7.;
+                const GUTTER: f32 = 6.;
                 const SNAP: f32 = 5.;
                 let quad = layout.quad_split();
                 let drag = |quad| ResizeDrag {
@@ -971,21 +1059,23 @@ impl AppView {
             tab,
             label: label.clone(),
         };
-        let state = p.session.auth.view();
+        let state = p.session.auth_view();
         let has_terminal = p.session.online() || p.session.state.lock().unwrap().bytes > 0;
         let owner = cx.entity();
         let header = div()
             .id(("pane-header", id))
-            .when(self.focused != Some(id), |d| {
-                d.opacity(0.5).group_hover("pane", |d| d.opacity(1.))
-            })
-            .h(px(28.))
+            .h(px(36.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_2()
-            .px_2()
-            .bg(self.c(self.col().side))
+            .pl_2()
+            .pr(px(6.))
+            .bg(self.c(if self.focused == Some(id) {
+                self.col().soft
+            } else {
+                self.col().side
+            }))
             .rounded_t(px(7.))
             .border_b_1()
             .border_color(self.c(self.col().line).opacity(0.55))
@@ -1002,7 +1092,7 @@ impl AppView {
                     .child(
                         div()
                             .id(("pane-actions", id))
-                            .size(px(24.))
+                            .size(px(18.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1020,6 +1110,13 @@ impl AppView {
                             })),
                     )
                     .child(self.status_dot(self.status_color(p.session.status())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
                     .when_some(p.session.remote.ticket(), |d, ticket| {
                         let status = if p
                             .session
@@ -1032,17 +1129,21 @@ impl AppView {
                             "Persistent"
                         };
                         d.child(
-                            self.mono(format!("{status} · {}", ticket.short_id()))
-                                .text_color(self.c(self.col().accent)),
+                            self.muted(status)
+                                .min_w_0()
+                                .truncate()
+                                .id(("remote-id", id))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| {
+                                        gpui_component::tooltip::Tooltip::new(format!(
+                                            "{status} · {}",
+                                            ticket.short_id()
+                                        ))
+                                    })
+                                    .into()
+                                }),
                         )
                     })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
-                    )
                     .when_some(p.host.as_ref(), |d, h| {
                         d.child(self.mono(h.address.clone()).min_w_0().truncate())
                     })
@@ -1063,23 +1164,38 @@ impl AppView {
                     }),
             )
             .child(p.notices.clone())
-            .child(
-                div()
-                    .id(("pane-bc", id))
-                    .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                    .size(px(26.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .hover(|d| d.bg(self.c(self.col().icon_hover)))
-                    .when(on, |d| d.bg(self.c(self.col().soft)))
-                    .child(self.radio(on))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.member(tab, id, cx);
-                    })),
-            )
+            .when(has_terminal, |d| {
+                d.child(
+                    self.icon(("pane-find", id), IconName::Search)
+                        .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            s.focused = Some(id);
+                            if let Some(p) = s.panes.get(&id) {
+                                p.view.update(cx, |v, cx| v.open_find(w, cx));
+                            }
+                        })),
+                )
+            })
+            .when(group, |d| {
+                d.child(
+                    div()
+                        .id(("pane-bc", id))
+                        .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .hover(|d| d.bg(self.c(self.col().icon_hover)))
+                        .when(on, |d| d.bg(self.col().warning_fill()))
+                        .child(self.radio(on))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.member(tab, id, cx);
+                        })),
+                )
+            })
             .when(group, |d| {
                 d.child(
                     self.icon(
@@ -1098,7 +1214,17 @@ impl AppView {
                 )
             })
             .child(
+                self.icon(("pane-menu", id), IconName::Ellipsis)
+                    .on_mouse_down(MouseButton::Left, preserve_input_focus)
+                    .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        s.menu = Some((MenuKind::Pane(tab, id), e.position()));
+                        cx.notify();
+                    })),
+            )
+            .child(
                 self.close(("close-pane", id))
+                    .size(px(28.))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
                         s.request_close(Scope::Pane(id), w, cx);
@@ -1132,24 +1258,13 @@ impl AppView {
             } else {
                 self.c(self.col().line)
             })
-            .when(
-                self.focused == Some(id) && self.theme != Theme::Light,
-                |d| {
-                    d.shadow(vec![BoxShadow {
-                        color: self.c(self.col().accent).opacity(0.16),
-                        offset: Point::default(),
-                        blur_radius: px(10.),
-                        spread_radius: px(0.),
-                    }])
-                },
-            )
             .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .when(has_terminal, |d| d.p(px(10.)))
+                    .when(has_terminal, |d| d.px(px(14.)).py(px(12.)))
                     .child(content),
             )
             .on_drag_move::<Drag>(cx.listener(move |s, e: &DragMoveEvent<Drag>, _, cx| {
@@ -1197,7 +1312,7 @@ impl AppView {
                             .border_2()
                             .border_color(self.c(self.col().accent))
                             .when(matches!(side, Side::Left | Side::Right), |d| {
-                                d.top_0().bottom_0().w(relative(0.5))
+                                d.top(px(36.)).bottom_0().w(relative(0.5))
                             })
                             .when(matches!(side, Side::Top | Side::Bottom), |d| {
                                 d.left_0().right_0().h(relative(0.5))
@@ -1205,7 +1320,16 @@ impl AppView {
                             .when(side == Side::Left, |d| d.left_0())
                             .when(side == Side::Right, |d| d.right_0())
                             .when(side == Side::Top, |d| d.top_0())
-                            .when(side == Side::Bottom, |d| d.bottom_0()),
+                            .when(side == Side::Bottom, |d| d.bottom_0())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(self.badge(match side {
+                                Side::Left => "Split left",
+                                Side::Right => "Split right",
+                                Side::Top => "Split up",
+                                Side::Bottom => "Split down",
+                            })),
                     )
                 },
             )

@@ -108,6 +108,8 @@ impl Element for Svg {
             cx,
             |style, window, cx| {
                 if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
+                    #[cfg(feature = "visual-test")]
+                    Window::record_test_control("svg", path, bounds);
                     let transformation = self
                         .transformation
                         .as_ref()

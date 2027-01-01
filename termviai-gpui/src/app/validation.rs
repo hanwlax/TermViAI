@@ -7,6 +7,38 @@ impl AppView {
             dir.join(".gpui-validation").is_file(),
             "Validation requires a marked isolated data directory"
         );
+        #[cfg(all(feature = "ux-audit", target_os = "macos"))]
+        if scene == "ux-audit" {
+            self.start_audit(dir, w, cx);
+            return;
+        }
+        if scene == "close-background-tab" {
+            let app = cx.entity();
+            w.defer(cx, move |w, cx| {
+                app.update(cx, |s, cx| s.connect(None, w, cx));
+                w.draw(cx).clear();
+                app.update(cx, |s, cx| s.open_new_tab(w, cx));
+                w.draw(cx).clear();
+                app.update(cx, |s, cx| s.request_close(Scope::Tab(s.tabs[0].id), w, cx));
+                // Render before accepting. Building the confirmation buttons used
+                // to trip GPUI's duplicate hover-style assertion in debug builds.
+                w.draw(cx).clear();
+                app.update(cx, |s, cx| {
+                    assert!(matches!(s.confirm, Some(Confirm::Close(_))));
+                    assert!(s.page == Page::NewTab && s.tabs.len() == 1);
+                    s.confirm_action(w, cx);
+                });
+                w.draw(cx).clear();
+                let s = app.read(cx);
+                assert!(s.tabs.is_empty() && s.panes.is_empty() && s.confirm.is_none());
+                assert!(s.page == Page::NewTab && s.new_tab_open());
+                assert!(s.new_tab_search.focus_handle(cx).is_focused(w));
+                assert!(s.focused.is_none(), "closed pane still marked focused");
+                std::fs::write(dir.join("close-background-tab.ok"), b"ok").unwrap();
+                cx.quit();
+            });
+            return;
+        }
         self.store = HostStore::default();
         self.store.groups.push(HostGroup {
             id: "development".into(),
@@ -47,6 +79,255 @@ impl AppView {
             ..Default::default()
         });
         match scene {
+            "shortcuts" => {
+                self.open_form(FormKind::Settings, w, cx);
+                self.open_shortcuts(w, cx);
+            }
+            "ux-smoke" | "ux-compact" => {
+                let compact = scene == "ux-compact";
+                let app = cx.entity();
+                w.defer(cx, move |w, cx| {
+                    // Exercise real layouts and GPUI event registrations without saving
+                    // credentials, starting a remote connection or acting on a process.
+                    macro_rules! frame {
+                        ($change:expr) => {{
+                            app.update(cx, $change);
+                            w.refresh();
+                            w.draw(cx).clear();
+                        }};
+                    }
+                    frame!(|s, cx| {
+                        s.settings.npu_monitor_enabled = true;
+                        s.validation_scene("new-tab", w, cx);
+                        s.workspaces.tab_groups.push(SavedTabGroup {
+                            id: "ops".into(),
+                            name: "Operations".into(),
+                            tabs: vec![],
+                            active_tab: None,
+                            new_tab_open: true,
+                        });
+                    });
+                    let current = app.read(cx);
+                    let content = current.scrollers["new-tab-page"].bounds();
+                    assert_eq!(content.left(), px(style::SIDEBAR));
+                    assert!(content.top() >= px(style::BAR + 100.));
+                    assert!(current.scrollers["tab-groups"].bounds().size.height > px(70.));
+                    let host = current.store.hosts[0].clone();
+                    let group = app.read(cx).store.groups[0].clone();
+                    let key = app.read(cx).store.keys[0].clone();
+                    let identity = app.read(cx).store.identities[0].clone();
+                    let workspace = app.read(cx).workspaces.saved[0].clone();
+                    let template = app.read(cx).workspaces.tab_groups[0].clone();
+                    for theme in Theme::ALL {
+                        frame!(|s, cx| {
+                            s.apply_theme(theme, w, cx);
+                            s.page = Page::NewTab;
+                        });
+                        for page in [
+                            Page::EmptyTabGroup,
+                            Page::Hosts,
+                            Page::KnownHosts,
+                            Page::Keychain,
+                            Page::Forwarding,
+                            Page::Monitor,
+                        ] {
+                            frame!(|s, _| s.page = page);
+                        }
+                    }
+                    frame!(|s, _| {
+                        s.page = Page::Hosts;
+                        s.group = group.id.clone();
+                    });
+                    frame!(|s, _| {
+                        s.group.clear();
+                        s.page = Page::Keychain;
+                        s.store.identities.clear();
+                    });
+                    frame!(|s, _| {
+                        s.store.keys.clear();
+                    });
+                    assert_eq!(
+                        app.read(cx).scrollers["keychain-page"].max_offset().height,
+                        px(0.)
+                    );
+                    frame!(|s, _| s.store.identities.push(identity.clone()));
+                    frame!(|s, _| s.store.keys.push(key.clone()));
+                    let rule = forwarding::Rule {
+                        name: "Development".into(),
+                        ..forwarding::Rule::new(host.clone())
+                    };
+                    frame!(|s, _| {
+                        s.page = Page::Forwarding;
+                        s.forwarding = vec![forwarding::View {
+                            rule: rule.clone(),
+                            state: forwarding::State::Attention,
+                            error: "Sample error".into(),
+                            last_failure: String::new(),
+                            attempt: 0,
+                            last_attempt: None,
+                            retry_at: None,
+                            service: None,
+                            inspection: None,
+                            busy: false,
+                        }];
+                        s.forward_detail = Some(rule.id.clone());
+                    });
+                    let process = monitor::Process {
+                        npu: 0,
+                        die: 0,
+                        pid: 100,
+                        name: "sample".into(),
+                        memory_mb: Some(512.),
+                        token: String::new(),
+                        command: "sample --help".into(),
+                        cwd: "/tmp".into(),
+                        owner: "demo".into(),
+                        controllable: false,
+                    };
+                    frame!(|s, _| {
+                        s.forward_detail = None;
+                        s.page = Page::Monitor;
+                        for host in s.store.hosts.iter().take(2) {
+                            s.monitor.add(host.clone());
+                            let e = s.monitor.entries.last_mut().unwrap();
+                            e.paused = true;
+                            e.snapshot = Some(monitor::Snapshot {
+                                dies: (0..8)
+                                    .map(|i| monitor::Die {
+                                        npu: i / 2,
+                                        die: i % 2,
+                                        used_mb: Some(1024.),
+                                        total_mb: Some(4096.),
+                                        core: Some(45.),
+                                    })
+                                    .collect(),
+                                processes: vec![process.clone()],
+                                processes_available: true,
+                                stop_reason: String::new(),
+                            });
+                        }
+                        s.settings.monitor_view_mode = MonitorViewMode::Grid;
+                    });
+                    frame!(|s, _| s.settings.monitor_view_mode = MonitorViewMode::Table);
+                    frame!(|s, _| {
+                        s.monitor_reason = Some(0);
+                        s.monitor.entries[0].error = "Sample unavailable".into();
+                    });
+                    frame!(|s, _| {
+                        s.monitor_reason = None;
+                        s.monitor.entries[0].error.clear();
+                    });
+                    frame!(|s, _| s.monitor_detail = Some((0, Some(0), None)));
+                    frame!(|s, cx| {
+                        s.monitor_detail = None;
+                        s.connect(None, w, cx);
+                    });
+                    let tab = app.read(cx).tabs[0].id;
+                    let pane = app.read(cx).tabs[0].layout.panes()[0];
+                    frame!(|s, cx| {
+                        let next = s.spawn_pane(None, w, cx);
+                        let t = &mut s.tabs[0];
+                        t.layout.dock(next, pane, Side::Right);
+                        t.broadcast.sync_panes(t.layout.panes());
+                        t.tray = true;
+                        s.broadcast_all(tab, cx);
+                    });
+                    frame!(|s, cx| s.toggle_tab_picker(w, cx));
+                    frame!(|s, cx| s.open_palette(w, cx));
+                    frame!(|s, _| s.palette = None);
+                    for kind in [
+                        MenuKind::Remote(pane),
+                        MenuKind::Pane(tab, pane),
+                        MenuKind::Saved(workspace.clone()),
+                        MenuKind::SavedGroup(template),
+                        MenuKind::AddCredential,
+                        MenuKind::Forward(rule.id.clone()),
+                        MenuKind::Host(host.clone()),
+                        MenuKind::Group(group.clone()),
+                        MenuKind::Tab(tab),
+                        MenuKind::TabGroup(0),
+                        MenuKind::AddHost(String::new()),
+                        MenuKind::Monitor(0),
+                        MenuKind::MonitorInterval,
+                        MenuKind::MonitorGroup,
+                        MenuKind::MonitorSort,
+                    ] {
+                        frame!(|s, _| s.menu = Some((kind, point(px(700.), px(430.)))));
+                    }
+                    for kind in [
+                        FormKind::Host(None),
+                        FormKind::Host(Some(host.clone())),
+                        FormKind::Group(String::new()),
+                        FormKind::RenameTabGroup(0),
+                        FormKind::RenameWorkspace(workspace),
+                        FormKind::Rename(tab),
+                        FormKind::Existing(group.id.clone()),
+                        FormKind::Monitor,
+                        FormKind::MonitorReplace(host.clone()),
+                        FormKind::Forward(Some(rule.clone())),
+                        FormKind::Forward(None),
+                        FormKind::Key(None),
+                        FormKind::Key(Some(key.clone())),
+                        FormKind::Identity(None),
+                        FormKind::Identity(Some(identity.clone())),
+                        FormKind::Settings,
+                    ] {
+                        frame!(|s, cx| {
+                            s.page = if matches!(kind, FormKind::Key(_) | FormKind::Identity(_)) {
+                                Page::Keychain
+                            } else {
+                                Page::Hosts
+                            };
+                            s.open_form(kind, w, cx)
+                        });
+                        let s = app.read(cx);
+                        if matches!(s.drawer.as_ref().unwrap().kind, FormKind::Host(_)) {
+                            let bounds = s.scrollers["drawer-scroll"].bounds();
+                            assert!((f32::from(bounds.size.width) - 558.).abs() < 2.);
+                            assert!(bounds.size.height > px(260.));
+                        }
+                    }
+                    frame!(|s, cx| s.open_shortcuts(w, cx));
+                    assert!(
+                        app.read(cx)
+                            .drawer
+                            .as_ref()
+                            .unwrap()
+                            .shortcut_editor
+                            .is_some()
+                    );
+                    frame!(|s, cx| s.close_form(w, cx));
+                    let session = app.read(cx).panes[&pane].session.clone();
+                    for confirm in [
+                        Confirm::EndRemote(pane, session),
+                        Confirm::Host(host),
+                        Confirm::Group(group),
+                        Confirm::Key(key),
+                        Confirm::Identity(identity),
+                        Confirm::Quit,
+                        Confirm::Stop(0, vec![process]),
+                        Confirm::Forward(rule.id),
+                        Confirm::RemoveMonitor(0),
+                    ] {
+                        frame!(|s, _| s.confirm = Some(confirm));
+                    }
+                    frame!(|s, cx| {
+                        s.confirm = None;
+                        s.request_close(Scope::Tab(tab), w, cx);
+                    });
+                    assert!(matches!(app.read(cx).confirm, Some(Confirm::Close(_))));
+                    std::fs::write(
+                        dir.join(if compact {
+                            "ux-compact.ok"
+                        } else {
+                            "ux-smoke.ok"
+                        }),
+                        b"ok",
+                    )
+                    .unwrap();
+                    cx.quit();
+                });
+            }
             "chrome" => {
                 self.connect(None, w, cx);
                 self.tabs[0].name = "209".into();
@@ -552,9 +833,9 @@ mod tests {
                         if card.size.height > scroll.bounds().size.height {
                             assert!(scroll.max_offset().height > px(0.));
                         } else {
+                            // The route card is top-aligned 42 px inside the pane.
                             let top = card.top() - scroll.bounds().top();
-                            let bottom = scroll.bounds().bottom() - card.bottom();
-                            assert!((top - bottom).abs() <= px(2.));
+                            assert!((top - px(42.)).abs() <= px(2.));
                         }
                     }
                 }
@@ -981,7 +1262,7 @@ mod tests {
                 // A hidden window needs a client viewport for GPUI's hit-test clip.
                 // Send messages only to this HWND, outside GPUI's window update.
                 // Use the startup page itself and hit the menu on its last first-row host.
-                for (width, column) in [(780., 1), (1280., 3), (2076., 6)] {
+                for (width, column) in [(780., 1), (1280., 3), (2076., 4)] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
                     let pos = cx.update_window(window.into(), |_, w, cx| {
                         app.update(cx, |s, cx| {
@@ -994,9 +1275,9 @@ mod tests {
                         w.refresh();
                         w.draw(cx).clear();
                         let pane = app.read(cx).scrollers["new-tab-page"].bounds();
-                        let gutter = AppView::tool_gutter(w);
+                        let gutter = app.read(cx).tool_gutter(w);
                         coords(f32::from(pane.right()) - gutter - 27.,
-                               f32::from(pane.top()) + gutter + 72.)
+                               f32::from(pane.top()) + 83.)
                     }).unwrap();
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -1061,12 +1342,17 @@ mod tests {
                         w.refresh();
                         w.draw(cx).clear();
                         let s = app.read(cx);
-                        let expected_width = if width == 2185. { 312. } else if width == 1280. { 335. } else { 593. };
+                        let available = s.tool_content_width(w);
                         let mut last_bottom = px(0.);
                         let mut valid = true;
                         for key in section_ids {
                             if key == "recent" && !with_recent { continue; }
-                            let card = &s.scrollers[key];
+                            let expected_width=match key{
+ "recent"=>available-2.,
+ "host"=>if width==2185.{303.}else if width==1280.{324.}else{284.5},
+ _=>(available-12.)/2.,
+};
+let card = &s.scrollers[key];
                             let bounds = card.bounds();
                             let text = card.bounds_for_item(1).unwrap();
                             eprintln!("New Tab {width}, recent={with_recent}, {key}: {bounds:?}, label {text:?}");
@@ -1088,7 +1374,7 @@ mod tests {
                     for key in &section_ids[..3] { s.scrollers.remove(key); }
                     cx.notify();
                 })).unwrap();
-                for (width, expected) in [(829., 593.), (831., 595.), (832., 292.), (829., 593.)] {
+                for (width, expected) in [(813.,565.),(815.,567.),(816.,278.),(813.,565.)] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 962.))); }
                     let ok = cx.update_window(window.into(), |_, w, cx| {
                         w.refresh();
@@ -1100,7 +1386,7 @@ mod tests {
                         (card.size.width - px(expected)).abs() <= px(1.)
                             && text.size.width > px(60.)
                             && text.left() >= card.left() && text.right() <= card.right()
-                            && (width >= 832. || list.max_offset().height > px(0.))
+                            && (width >= 816. || list.max_offset().height > px(0.))
                     }).unwrap();
                     if !ok {
                         eprintln!("Wrong host card geometry in the narrow grouped Hosts fixture");
@@ -1112,7 +1398,7 @@ mod tests {
                     s.store.groups.clear();
                 })).unwrap();
                 // Exercise the Hosts page with enough rows to scroll across a column breakpoint.
-                for (width, expected) in [(1455., 3), (1456., 4), (1457., 4), (1280., 3)] {
+                for (width, expected) in [(1431., 3), (1432., 4), (1433., 4), (1280., 3)] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
                     let pos = cx.update_window(window.into(), |_, w, cx| {
                         app.update(cx, |s, cx| {
@@ -1129,9 +1415,9 @@ mod tests {
                         w.refresh();
                         w.draw(cx).clear();
                         let pane = app.read(cx).scrollers["hosts-page"].bounds();
-                        let gutter = AppView::tool_gutter(w);
+                        let gutter = app.read(cx).tool_gutter(w);
                         coords(f32::from(pane.right()) - gutter - 27.,
-                               f32::from(pane.top()) + gutter + 28. + 16. + 36.)
+                               f32::from(pane.top()) + 75.)
                     }).unwrap();
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -1157,9 +1443,9 @@ mod tests {
                     w.refresh();
                     w.draw(cx).clear();
                     let pane = app.read(cx).scrollers["new-tab-page"].bounds();
-                    let gutter = AppView::tool_gutter(w);
+                    let gutter = app.read(cx).tool_gutter(w);
                     (coords(f32::from(pane.left()) + gutter + 105.,
-                            f32::from(pane.top()) + gutter + 48.), id)
+                            f32::from(pane.top()) + 62.), id)
                 }).unwrap();
                 unsafe {
                     SendMessageW(hwnd, WM_RBUTTONDOWN, Some(WPARAM(2)), Some(pill));
@@ -1192,13 +1478,9 @@ mod tests {
                         w.draw(cx).clear();
                         app.read(cx).scrollers[scroll_id].bounds()
                     }).unwrap();
-                    let x = if matches!(page, Page::Monitor | Page::Hosts) {
-                        bounds.right() - px(55.)
-                    } else {
-                        bounds.left() + px(53.)
-                    };
-                    let position = point(x, bounds.top() - px(24.));
-                    let pos = coords(f32::from(position.x), f32::from(position.y));
+                    let offset=match page{ Page::Hosts=>112.,Page::Forwarding=>98.,_=>40.};
+let position=point(bounds.right()-px(82.),bounds.top()-px(offset));
+let pos = coords(f32::from(position.x), f32::from(position.y));
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
                         SendMessageW(hwnd, WM_LBUTTONUP, None, Some(pos));
@@ -1234,8 +1516,8 @@ mod tests {
                 }
                 // Hit service menus in the responsive grid, including a filtered result set.
                 for (width, active_only, expected_id) in [
-                    (780., false, "1"), (1332., false, "3"),
-                    (1332., true, "6"), (2076., false, "5"),
+                    (780., false, "1"), (1332., false, "2"),
+                    (1332., true, "4"), (2076., false, "3"),
                 ] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
                     let pos = cx.update_window(window.into(), |_, w, cx| {
@@ -1257,8 +1539,8 @@ mod tests {
                         w.refresh();
                         w.draw(cx).clear();
                         let pane = app.read(cx).scrollers["forward-page"].bounds();
-                        let gutter = AppView::tool_gutter(w);
-                        coords(f32::from(pane.right()) - gutter - 31., f32::from(pane.top()) + gutter + 87.)
+                        let gutter = app.read(cx).tool_gutter(w);
+                        coords(f32::from(pane.right()) - gutter - 31., f32::from(pane.top()) + 36.)
                     }).unwrap();
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -1272,10 +1554,10 @@ mod tests {
                     }
                 }
                 // Hit the far-right card on the first row after each native resize.
-                // This catches both a capped container and an incorrect column count.
+                // Wide clients keep the content centered within the design maximum.
                 for (width, expected_column, sidebar) in [
-                    (2076., 6, true), (780., 1, true), (1280., 3, true),
-                    (1877., 5, true), (1320., 4, false),
+                    (2076., 4, true), (780., 1, true), (1280., 3, true),
+                    (1877., 4, true), (1320., 4, false),
                 ] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
                     let pos = cx.update_window(window.into(), |_, w, cx| {
@@ -1292,8 +1574,8 @@ mod tests {
                         w.refresh();
                         w.draw(cx).clear();
                         let pane = app.read(cx).scrollers["keychain-page"].bounds();
-                        coords(f32::from(pane.right()) - AppView::tool_gutter(w) - 8.,
-                               f32::from(pane.top()) + AppView::tool_gutter(w) + 65.)
+                        coords(f32::from(pane.right()) - app.read(cx).tool_gutter(w) - 8.,
+                               f32::from(pane.top()) + 80.)
                     }).unwrap();
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -1329,8 +1611,8 @@ mod tests {
                 })).unwrap();
                 // The last NPU on row one changes with the width left by the inspector.
                 for (width, inspecting, last_npu) in [
-                    (2080., false, 3), (2080., true, 2), (2560., false, 4),
-                    (1140., true, 0), (1280., false, 1), (780., false, 0),
+                    (2080., false, 3), (2080., true, 1), (2560., false, 3),
+                    (1140., true, 1), (1280., false, 3), (780., false, 1),
                 ] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
                     let pos = cx.update_window(window.into(), |_, w, cx| {
@@ -1349,9 +1631,9 @@ mod tests {
                             }
                         }
                         let pane = app.read(cx).scrollers["monitor-detail"].bounds();
-                        let gutter = AppView::tool_gutter(w);
+                        let gutter = app.read(cx).tool_gutter(w);
                         coords(f32::from(pane.right()) - gutter - 8.,
-                               f32::from(pane.top()) + gutter + 65.)
+                               f32::from(pane.top()) + 80.)
                     }).unwrap();
                     unsafe {
                         SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
@@ -1454,10 +1736,10 @@ mod tests {
                         let s = app.read(cx);
                         let bounds = s.scrollers["drawer-scroll"].bounds();
                         let edge = f32::from(w.viewport_size().width);
-                        let expected = 380_f32.min((edge - s.sidebar_width()) * 0.92);
-                        if (f32::from(bounds.right()) - edge).abs() > 2.
+                        let expected=560_f32.min(edge-40.)-2.;
+                        if (f32::from(bounds.center().x) - edge/2.).abs() > 2.
                             || (f32::from(bounds.size.width) - expected).abs() > 2. {
-                            eprintln!("Inspector at {width} px: expected width {expected} at right edge {edge}, got {bounds:?}");
+                            eprintln!("Inspector at {width} px: expected width {expected} centered in {edge}, got {bounds:?}");
                             std::process::exit(1);
                         }
                         let y = f32::from(bounds.top()) + 8.;
@@ -1586,8 +1868,8 @@ mod tests {
                     w.refresh();
                     w.draw(cx).clear();
                     let bounds = app.read(cx).scrollers["known-hosts-page"].bounds();
-                    coords(f32::from(bounds.right()) - AppView::tool_gutter(w) - 30.,
-                           f32::from(bounds.top()) + AppView::tool_gutter(w) + 26.)
+                    coords(f32::from(bounds.right()) - app.read(cx).tool_gutter(w) - 30.,
+                           f32::from(bounds.top()) + 39.)
                 }).unwrap();
                 unsafe {
                     SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(pos));
@@ -1612,8 +1894,8 @@ mod tests {
                     w.draw(cx).clear();
                     let s = app.read(cx);
                     let body = s.scrollers["hosts-page"].bounds();
-                    let gutter = AppView::tool_gutter(w);
-                    (f32::from(body.left()) + gutter, f32::from(body.top()) + gutter + 14.,
+                    let gutter = app.read(cx).tool_gutter(w);
+                    (f32::from(body.left()) + gutter, f32::from(body.top()) + 14.,
                      s.scrollers["tab-groups"].bounds())
                 }).unwrap();
                 // Root pills stay at the same location on leaf, parent and nested pages.

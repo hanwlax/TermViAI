@@ -116,19 +116,28 @@ impl AppView {
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .px_2()
-                    .gap_1()
+                    .pl(px(2.))
+                    .pr_2()
+                    .gap(px(10.))
                     .cursor_pointer()
                     .when(id == pid, |d| d.bg(self.c(self.col().soft)))
                     .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                    .child(self.status_dot(self.status_color(p.session.status())))
+                    .child(
+                        Icon::new(IconName::SquareTerminal)
+                            .size(px(16.))
+                            .text_color(self.c(self.status_color(p.session.status()))),
+                    )
                     .child(self.pane_label(pid))
                     .child(self.monitor_close(("close-quick-session", pid), pid, cx))
                     .on_click(cx.listener(move |s, _, w, cx| s.select_monitor_terminal(pid, w, cx)))
             }));
         let header = div()
+            .relative()
             .flex()
-            .h(px(30.))
+            .pl_2()
+            .pr(px(6.))
+            .gap_2()
+            .h(px(36.))
             .flex_shrink_0()
             .items_center()
             .bg(self.c(self.col().side))
@@ -137,15 +146,19 @@ impl AppView {
             .child(tabs)
             .child(pane.notices.clone())
             .child(
-                self.ghost_button("promote-quick-session", "Open as Tab")
-                    .h(px(26.))
+                self.button("promote-quick-session", "Open as Tab")
+                    .h(px(30.))
+                    .px(px(10.))
+                    .text_size(px(12.))
                     .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                    .child(Icon::new(IconName::ExternalLink).size(px(13.)))
                     .on_click(
                         cx.listener(move |s, _, w, cx| s.promote_monitor_terminal(id, w, cx)),
                     ),
             )
-            .child(self.monitor_close("close-monitor-panel", id, cx));
+            .child(
+                self.monitor_close("close-monitor-panel", id, cx)
+                    .size(px(28.)),
+            );
         let has_terminal = pane.session.online()
             || pane.session.state.lock().unwrap().bytes > 0
             || pane.session.auth.phase() == Phase::Connected;
@@ -155,25 +168,35 @@ impl AppView {
             .flex_col()
             .min_h_0()
             .h(relative(self.monitor_terminal_ratio))
+            .mb(px(10.))
+            .bg(self.c(self.col().terminal))
+            .border_1()
+            .border_color(self.c(self.col().border_strong))
+            .rounded(px(12.))
+            .overflow_hidden()
             .flex_shrink_0()
+            .child(header)
             .child(
                 div()
                     .id("resize-monitor-panel")
-                    .h(px(6.))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h(px(5.))
                     .w_full()
                     .flex_shrink_0()
                     .cursor(CursorStyle::ResizeUpDown)
-                    .bg(self.c(self.col().line))
                     .hover(|d| d.bg(self.c(self.col().accent)))
                     .on_drag(PanelResize, |_, _, _, cx| cx.new(|_| PanelResize)),
             )
-            .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .bg(self.c(self.col().terminal))
-                    .when(has_terminal, |d| d.p(px(10.)).child(pane.view.clone()))
+                    .when(has_terminal, |d| {
+                        d.px(px(14.)).py(px(12.)).child(pane.view.clone())
+                    })
                     .when(!has_terminal, |d| d.child(self.auth_view(id, cx))),
             )
     }

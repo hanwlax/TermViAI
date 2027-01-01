@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TermViAI · UX 01</title>
+<link rel="stylesheet" href="product.css">
+<style>
+@font-face{font-family:"TV Sans";src:url("../../../assets/fonts/Roboto-Regular.ttf")}
+@font-face{font-family:"TV Sans";font-weight:500;src:url("../../../assets/fonts/Roboto-Medium.ttf")}
+@font-face{font-family:"TV Sans";font-weight:700;src:url("../../../assets/fonts/Roboto-Bold.ttf")}
+@font-face{font-family:"TV Mono";src:url("../../../assets/fonts/JetBrainsMono-Regular.ttf")}
+body {margin:0;background:#080a10;color:#dee2ef;font:13px/20px system-ui,sans-serif;color-scheme:dark}
+header,footer {display:flex;gap:8px;align-items:center;padding:10px 16px;flex-wrap:wrap;background:#13151c}
+header {border-bottom:1px solid #30333c}
+footer {border-top:1px solid #30333c;font-size:12px;color:#bdc5d9}
+header strong {font-size:14px;margin-right:8px;letter-spacing:.25px}
+header strong i {color:#b6a7ff;font-style:normal;margin-left:6px}
+header button,header select,footer button {color:inherit;background:#20232f;border:1px solid #383d4c;border-radius:6px;font:inherit;height:32px;padding:0 10px;cursor:pointer}
+header button:hover,header button[aria-pressed=true],footer button:hover {background:#3f355e}
+#scene {max-width:min(248px,68vw)}
+#stage {height:calc(100vh - 108px);overflow:auto;display:flex;background:radial-gradient(#1a1c24 1px,transparent 1px) 0 0/16px 16px}
+#artboard {margin:auto;position:relative;flex:none;overflow:clip;border-radius:10px;box-shadow:0 0 0 1px #454b5d}
+#tvapp {transform-origin:0 0;border-radius:12px;box-shadow:0 0 0 1px #454b5d,0 18px 54px #0005}
+#tvapp[data-platform=Windows] {border-radius:8px}
+#outline {position:absolute;border:1px solid #fa5387;pointer-events:none;box-sizing:border-box;background:#f7216c11}
+#readout {font:12px/18px "TV Mono",monospace;color:#fbc3d4}
+#count,#size {font:12px "TV Mono",monospace;color:#aaaec3}
+#usage {margin-left:auto;color:#98a0b7}
+@media(max-width:920px){#stage{height:calc(100vh - 196px)}#usage{display:none}}
+@media print {header,footer{display:none}#stage{height:auto;overflow:visible;background:none}body{background:none}#tvapp{box-shadow:none}*{print-color-adjust:exact}@page{size:landscape;margin:6mm}}
+</style>
+<header>
+<strong>TermViAI <i>UX 01</i></strong>
+<button id="prev" aria-label="上一稿">←</button><select id="scene" aria-label="选择界面"></select><button id="next" aria-label="下一稿">→</button>
+<span id="count"></span>
+<span style="flex:1"></span>
+<select id="platform" aria-label="平台"><option>macOS</option><option>Windows</option></select>
+<select id="theme" aria-label="主题"><option>Ink</option><option>Navy</option><option>Light</option></select>
+<select id="frame" aria-label="画板尺寸"><option>1280 × 820</option><option>1440 × 900</option><option>1024 × 720</option><option>900 × 640</option><option>780 × 520</option></select>
+<button id="scale">适应</button><button id="inspect" aria-pressed="false">标注</button>
+</header>
+<main id="stage"><div id="artboard"><div id="tvapp" lang="en"></div><div id="outline" hidden></div></div></main>
+<footer><span id="size"></span><span id="note"></span><output id="readout"></output><span id="usage">示例数据 · ← → 翻页 · 右键菜单 · Esc 返回</span></footer>
+<script src="icons.js"></script>
+<script src="product.js"></script>
+<script>
+const el=x=>document.getElementById(x), app=el('tvapp'),stage=el('stage'),scene=el('scene'),frame=el('frame'),border=el('outline');
+let scale=1,fit=true,inspect=false,freeze=false;
+const state={scene:location.hash.slice(1)||'home',theme:'Ink',platform:'macOS',compact:false};
+const hints=['导航 · 48 顶栏 / 212 侧栏 / 36 正文边距 / 12 卡间距','终端 · 36 标题 / 6 分隔 / 34 状态栏 / 49 广播成员','认证 · 仅在当前窗格内处理，其他会话可继续输入','资产 · 卡片最小宽 278 / 编辑器宽 560 / 输入框高 38','监控 · 详情宽 370 / 仪表高 6 / 窄屏纵排','转发 · 服务卡最小宽 380 / 端口方向保持从远端到本机','设置 · 主题预览高 68 / 控件行最小高 52','布局检查 · 标签组独立滚动 / 工具固定在下方 / 凭据仅显示非空分区'];
+function update(id){
+ scene.value=id;el('platform').value=state.platform;el('theme').value=state.theme;app.dataset.platform=state.platform;
+ if(scene.options.length){
+  el('count').textContent=(scene.selectedIndex+1)+' / '+scene.options.length;
+  el('note').textContent=inspect?'':id==='nokeys'?'凭据 · 单一空状态 / 两种添加入口':id==='shortcuts'?'快捷键 · 键帽高 26 / 间距 4 / 行高 50':hints[[...scene.children].indexOf(scene.selectedOptions[0].parentElement)];
+  if(location.hash.slice(1)!==id)location.hash=id;
+ }
+ border.hidden=true;freeze=false;el('readout').textContent='';
+}
+const design=termDesign(app,state,update);
+let group;
+for(const x of design.entries){
+ if(!group||group.label!==x.category){group=document.createElement('optgroup');group.label=x.category;scene.append(group)}
+ group.append(new Option(x.title,x.id))
+}
+update(state.scene);
+function resize(){
+ const [w,h]=frame.value.split(' × ').map(Number);
+ scale=fit?Math.min(1,(stage.clientWidth-32)/w,(stage.clientHeight-30)/h):1;
+ Object.assign(app.style,{width:w+'px',height:h+'px',transform:'scale('+scale+')'});
+ Object.assign(el('artboard').style,{width:w*scale+'px',height:h*scale+'px'});
+ el('size').textContent=Math.round(scale*100)+'% · '+w+'×'+h;
+ el('scale').textContent=fit?'1:1':'适应';border.hidden=true;freeze=false
+}
+const step=n=>design.go(scene.options[(scene.selectedIndex+n+scene.options.length)%scene.options.length].value);
+scene.onchange=()=>design.go(scene.value);
+el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
+el('theme').onchange=e=>{state.theme=e.target.value;design.draw()};
+el('platform').onchange=e=>{state.platform=e.target.value;design.draw()};
+el('scale').onclick=()=>{fit=!fit;resize()};
+frame.onchange=resize;
+el('inspect').onclick=()=>{inspect=!inspect;el('inspect').setAttribute('aria-pressed',inspect);update(state.scene);if(inspect)el('readout').textContent='悬停查看逻辑像素、字号、行高、圆角和颜色，点击锁定或解除'};
+app.addEventListener('mousemove',e=>{
+ if(!inspect||freeze)return;
+ const target=e.target.closest('svg')||e.target;
+ const a=app.getBoundingClientRect(),b=target.getBoundingClientRect(),cs=getComputedStyle(target);
+ const nums=[b.left-a.left,b.top-a.top,b.width,b.height];
+ ['left','top','width','height'].forEach((k,j)=>border.style[k]=nums[j]+'px');border.hidden=false;
+ const [x,y,w,h]=nums.map(v=>Math.round(v/scale));
+ const color=s=>{
+  const v=s.match(/[0-9.]+/g)?.map(Number);
+  if(!v||v.length<3)return s;
+  const alpha=v[3]??1;
+  if(!alpha)return '透明';
+  const hex=v.slice(0,3).map(n=>Math.round(n*(s.startsWith('color(srgb')?255:1)).toString(16).padStart(2,'0')).join('');
+  return '#'+hex+(alpha<1?' × '+Math.round(alpha*100)+'%':'')
+ };
+ const bg=cs.backgroundImage==='none'?color(cs.backgroundColor):cs.backgroundImage.match(/rgba?\([^)]+\)/g)?.map(color).join(' → ')||'渐变';
+ el('readout').textContent=[target.classList[0]||target.tagName,'X '+x,'Y '+y,w+' × '+h,cs.fontSize+'/'+cs.lineHeight,cs.fontWeight,'R '+cs.borderRadius,'前景 '+color(cs.color),'背景 '+bg,'内距 '+cs.padding,'间距 '+cs.gap].join('  ·  ')
+});
+app.addEventListener('click',e=>{if(inspect){e.stopImmediatePropagation();e.preventDefault();freeze=!freeze}},true);
+window.addEventListener('hashchange',()=>{if(location.hash.slice(1)!==state.scene)design.go(location.hash.slice(1))});
+window.addEventListener('keydown',e=>{if(!e.target.matches('input,select')&&!e.altKey&&!e.ctrlKey&&!e.metaKey){if(e.key==='ArrowRight')step(1);if(e.key==='ArrowLeft')step(-1);if(e.key==='Escape'&&!app.contains(e.target))design.go('home')}});
+new ResizeObserver(resize).observe(stage);resize();
+</script>
+</html>

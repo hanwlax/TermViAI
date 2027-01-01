@@ -25,6 +25,9 @@ pub(crate) fn register(system: &TextSystem) {
             Cow::Borrowed(include_bytes!(
                 "../../../assets/fonts/JetBrainsMono-BoldItalic.ttf"
             )),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto-Regular.ttf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto-Medium.ttf")),
+            Cow::Borrowed(include_bytes!("../../../assets/fonts/Roboto-Bold.ttf")),
             Cow::Borrowed(SYMBOLS),
         ])
         .expect("Bundled terminal fonts");

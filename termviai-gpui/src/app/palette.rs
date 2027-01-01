@@ -312,7 +312,7 @@ impl AppView {
         let mut list = div()
             .id("palette-results")
             .w_full()
-            .max_h(px(380.))
+            .max_h(px(430.))
             .overflow_y_scroll()
             .track_scroll(&p.scroll);
         if rows.is_empty() {
@@ -337,25 +337,53 @@ impl AppView {
             list = list.child(
                 div()
                     .when(start, |d| {
-                        d.child(self.muted(row.section).text_size(px(11.)).px_3().py_1())
+                        d.child(
+                            self.muted(row.section)
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .mb_1(),
+                        )
                     })
                     .child(
                         div()
                             .id(("command", i))
                             .flex()
                             .items_center()
-                            .px_3()
-                            .h(px(36.))
-                            .gap_2()
+                            .px(px(14.))
+                            .h(px(50.))
+                            .mb_1()
+                            .rounded(px(8.))
+                            .gap_3()
                             .cursor_pointer()
                             .when(i == p.selected, |d| d.bg(self.c(self.col().soft)))
                             .hover(|d| d.bg(self.c(self.col().hover)))
                             .on_mouse_down(MouseButton::Left, preserve_input_focus)
-                            .child(Icon::new(icon).size(px(15.)))
+                            .child(
+                                Icon::new(icon)
+                                    .when(matches!(row.action, Command::Host(_)), |i| {
+                                        i.path("termviai/server.svg")
+                                    })
+                                    .when(
+                                        !matches!(
+                                            row.action,
+                                            Command::Host(_)
+                                                | Command::Quick(_)
+                                                | Command::Monitor(_)
+                                        ),
+                                        |i| i.path("termviai/layers.svg"),
+                                    )
+                                    .size(px(16.)),
+                            )
                             .when_some(status, |d, s| {
                                 d.child(self.status_dot(self.status_color(s)))
                             })
-                            .child(div().min_w_0().truncate().child(row.title))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(row.title),
+                            )
                             .when(!row.detail.is_empty(), |d| {
                                 d.child(self.mono(row.detail).min_w_0().truncate())
                             })
@@ -382,15 +410,15 @@ impl AppView {
             .inset_0()
             .flex()
             .justify_center()
-            .items_start()
-            .pt(px(50.))
+            .items_center()
+            .p_4()
             .child(
                 div()
                     .id("palette-dismiss")
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(self.c(self.col().bg).opacity(0.5))
+                    .bg(self.theme.scrim())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|s, _, w, cx| {
@@ -410,16 +438,59 @@ impl AppView {
                 div()
                     .occlude()
                     .key_context("TermViAICommandPalette")
-                    .w(px(620.))
+                    .w(px(624.))
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .px(px(24.))
+                    .pt(px(20.))
+                    .pb(px(24.))
+                    .gap(px(16.))
                     .max_w_full()
-                    .rounded_lg()
-                    .bg(self.c(self.col().elevated))
+                    .rounded(px(style::DIALOG_RADIUS))
+                    .bg(self.popup_fill())
                     .border_1()
                     .border_color(self.c(self.col().border_strong))
                     .shadow_lg()
                     .overflow_hidden()
-                    .child(div().p_2().child(Input::new(&p.input)))
-                    .child(div().relative().child(list).vertical_scrollbar(&p.scroll)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_shrink_0()
+                            .mb(px(4.))
+                            .child(self.dialog_title("Command palette"))
+                            .child(
+                                self.close("close-palette")
+                                    .size(px(28.))
+                                    .on_click(cx.listener(|s, _, w, cx| s.close_palette(w, cx))),
+                            ),
+                    )
+                    .child(
+                        div().flex_shrink_0().child(
+                            Input::new(&p.input)
+                                .min_h(px(22.))
+                                .max_h(px(22.))
+                                .py_0()
+                                .prefix(Icon::new(IconName::Search).size(px(18.))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .min_h_0()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .max_h(px(430.))
+                            .child(list.min_h_0())
+                            .vertical_scrollbar(&p.scroll),
+                    )
+                    .child(
+                        self.muted("↑ ↓  Navigate      Enter  Open      Esc  Close")
+                            .flex_shrink_0(),
+                    ),
             )
             .into_any_element()
     }

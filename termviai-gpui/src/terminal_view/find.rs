@@ -96,6 +96,14 @@ fn scan(screen: &wezterm_term::Screen, query: &str, case_sensitive: bool) -> Vec
     hits
 }
 impl TerminalView {
+    #[cfg(all(feature = "ux-audit", target_os = "macos"))]
+    pub(crate) fn fixture_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(w, cx);
+        let f = self.find.as_mut().unwrap();
+        f.input.update(cx, |i, cx| i.set_value("api", w, cx));
+        f.query = "api".into();
+        self.refresh_find(true);
+    }
     pub(crate) fn open_find(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &self.find {
             f.input.focus_handle(cx).focus(w);
@@ -262,7 +270,7 @@ impl TerminalView {
         let button = |id| {
             div()
                 .id(id)
-                .size(px(24.))
+                .size(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -276,31 +284,33 @@ impl TerminalView {
             .key_context("TermViAIFind")
             .occlude()
             .absolute()
-            .top(px(4.))
-            .right(px(6.))
+            .top(px(-2.))
+            .right(px(-2.))
             .max_w_full()
-            .w(px(358.))
+            .w(px(283.))
             .min_w_0()
-            .h(px(34.))
-            .px_1()
+            .h(px(52.))
+            .px(px(6.))
             .gap_1()
             .flex()
             .items_center()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .shadow_md()
-            .bg(Colors::color(colors.elevated))
+            .bg(Colors::color(colors.elevated).opacity(0.96))
             .border_1()
             .border_color(Colors::color(colors.border_strong))
             .text_color(Colors::color(colors.text))
             .text_size(px(12.))
-            .child(div().min_w_0().flex_1().child(FindInput::new(&f.input)))
-            .child(div().font_family("JetBrains Mono").child(format!(
-                "{}/{}",
-                if f.hits.is_empty() { 0 } else { f.index + 1 },
-                f.hits.len()
-            )))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(FindInput::new(&f.input).min_h(px(38.))),
+            )
             .child(
                 button("find-case")
+                    .w(px(36.))
+                    .h(px(30.))
                     .child("Aa")
                     .when(f.case_sensitive, |d| {
                         d.bg(Colors::color(colors.soft))
@@ -314,6 +324,11 @@ impl TerminalView {
                         cx.notify();
                     })),
             )
+            .child(div().child(format!(
+                "{}/{}",
+                if f.hits.is_empty() { 0 } else { f.index + 1 },
+                f.hits.len()
+            )))
             .children(
                 [
                     (true, IconName::ChevronUp, "find-prev"),
@@ -322,13 +337,13 @@ impl TerminalView {
                 .into_iter()
                 .map(|(back, icon, id)| {
                     button(id)
-                        .child(Icon::new(icon).size(px(14.)))
+                        .child(Icon::new(icon).size(px(16.)))
                         .on_click(cx.listener(move |s, _, _, cx| s.step_find(back, cx)))
                 }),
             )
             .child(
                 button("find-close")
-                    .child(Icon::new(IconName::Close).size(px(14.)))
+                    .child(Icon::new(IconName::Close).size(px(16.)))
                     .on_click(cx.listener(|s, _, w, cx| s.close_find(w, cx))),
             )
             .into_any_element()

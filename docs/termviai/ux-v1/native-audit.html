@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>TermViAI · 原生界面对照</title>
+<style>
+:root{font:14px/1.5 system-ui;color:#eff2fa;background:#0d1017;color-scheme:dark;--sub:#b1bbcd;--bd:#34394a;--ac:#b6a7ff}
+body{margin:0}header,footer,nav,.legend{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header,footer{padding:14px 20px;background:#171a23;border-bottom:1px solid var(--bd)}
+header b{font-size:16px;margin-right:12px}header b span{color:var(--ac)}
+button,select{font:inherit;background:#202531;color:inherit;border:1px solid var(--bd);border-radius:8px;padding:6px 11px;cursor:pointer}
+button:hover,select:hover{border-color:var(--ac)}button[aria-pressed=true]{color:#211743;background:var(--ac)}
+nav{margin-left:auto}main{padding:18px;overflow:auto}aside{padding:0 20px 24px}
+#boards{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:auto;max-width:2576px}
+#boards>div{min-width:0;position:relative}
+.highlight{position:absolute;outline:2px solid #55ecda;pointer-events:none}
+#boards div+div .highlight{outline-color:#ffab67}
+details+details{margin-top:10px}
+#geometry tr{cursor:pointer}#geometry tr:hover,#geometry tr.selected{background:#32364a}
+.scroll{overflow:auto;max-height:400px}th{position:sticky;top:0;background:#202531}#boards img{display:block;width:100%;outline:1px solid #414959;border-radius:8px}
+#boards.overlay{display:block;position:relative;max-width:1280px}
+#boards.overlay div+div{position:absolute;inset:0}#boards.diff div+div{mix-blend-mode:difference}
+#boards.actual{width:2576px}#boards.actual.overlay{width:1280px}
+.legend{margin-bottom:12px;color:var(--sub)}.legend b{color:#63d5dc}.legend b+span{color:var(--sub)}
+input{accent-color:var(--ac)}#position{font-variant-numeric:tabular-nums}
+footer,aside{color:var(--sub);background:none;border:0}#status{color:#65dbb1}#status.bad{color:#ff949c}
+details{padding:12px 16px;background:#171a23;border:1px solid var(--bd);border-radius:8px}summary{cursor:pointer;color:#eff2fa}
+table{border-collapse:collapse;width:100%;font:13px/1.6 ui-monospace,monospace}
+td,th{text-align:left;padding:6px;border-bottom:1px solid var(--bd)}tr.warn td:last-child{color:#ffca7c}
+a{color:var(--ac)}#note{margin-left:auto}
+</style>
+<header>
+<b>TermViAI <span>原生对照</span></b>
+<button id="prev" title="上一场景">←</button><select id="scene" aria-label="场景"></select><button id="next" title="下一场景">→</button>
+<span id="position"></span>
+<nav><button data-mode="pair">并排</button><button data-mode="overlay">叠加</button><button data-mode="diff">差异</button>
+<input type="range" id="opacity" aria-label="原生画面不透明度" min="0" max="100" value="50" hidden>
+<button id="actual">1∶1</button></nav></header>
+<main>
+<div class="legend"><b>设计稿</b><span>WebKit</span> / <b>原生窗口内容</b><span>GPUI · Metal</span><span id="note">macOS　Ink　1280 × 820　← → 切换场景</span></div>
+<div id="boards"><div><img id="ref" alt="设计稿"></div><div><img id="native" alt="原生画面"></div></div>
+</main>
+<footer><strong id="status"></strong><span id="marks"></span></footer>
+<aside>
+<p id="reason"></p>
+<details open><summary id="layout"></summary>
+<p>点击一行可在图上标出位置。单位为逻辑像素，顺序为左、上、宽、高。文字仅比较起点和垂直中心。按文案、图标和邻近位置推断对应关系，同名内容、滚动或遮挡可能导致误配。橙色表示偏差超过 2 px 或没有匹配项。</p>
+<div class="scroll"><table><thead><tr><th>类型</th><th>设计元素</th><th>原生候选</th><th>设计稿</th><th>原生</th><th>差值</th></tr></thead><tbody id="geometry"></tbody></table></div>
+</details>
+<details><summary id="spacing"></summary>
+<p>同一父容器内相邻控件的边缘距离，负数表示测得的边界重叠或顺序不同。</p>
+<div class="scroll"><table><thead><tr><th>方向</th><th>控件</th><th>设计稿</th><th>原生</th><th>偏差</th></tr></thead><tbody id="gaps"></tbody></table></div>
+</details>
+<details><summary id="summary"></summary>
+<p>坐标顺序为左、上、宽、高，单位为逻辑像素。候选矩形取各项偏差最大值最小的 GPUI 绘制矩形，可能来自不同层。相同坐标不保证字体、颜色或交互相同。</p>
+<table><thead><tr><th>设计元素</th><th>设计稿</th><th>原生候选</th><th>最大偏差</th></tr></thead><tbody id="rows"></tbody></table></details>
+<p>使用隔离样本，无真实 SSH 流量。系统标题栏按钮由 macOS 绘制，未包含在离屏图中。差异视图越亮表示颜色差别越大。控件文案、样本数据和字体栅格化也会产生差异。</p>
+<a href="report.json">查看全部测量记录</a>
+</aside>
+<script>
+const data=/*RESULTS*/[], el=id=>document.getElementById(id);
+let current=0, mode='pair';
+for(const [i,s] of data.entries())el('scene').add(new Option((i+1)+'  '+s.category+' / '+s.title,s.id));
+function go(i){location.hash=data[(i+data.length)%data.length].id}
+function highlight(control,row){
+ document.querySelectorAll('.highlight').forEach(node=>node.remove());
+ el('geometry').querySelector('.selected')?.classList.remove('selected');
+ if(!control)return;
+ row.classList.add('selected');
+ for(const [id,box] of [['ref',control.ref],['native',control.actual]]){
+  if(!box)continue;
+  const [x,y,w,h]=box, mark=document.createElement('span');
+  mark.className='highlight';
+  Object.assign(mark.style,{left:x/12.8+'%',top:y/8.2+'%',width:w/12.8+'%',height:h/8.2+'%'});
+  el(id).parentElement.append(mark);
+ }
+}
+function measure(s){
+ highlight();
+ const near=s.controls.filter(a=>a.delta<=2).length;
+ el('layout').textContent='控件和文字　'+near+' / '+s.controls.length+' 组候选偏差 ≤ 2 px　另有 '+s.unmatched.length+' 项未匹配';
+ el('spacing').textContent='相邻间距　'+s.gaps.filter(g=>g.delta<=2).length+' / '+s.gaps.length+' 组偏差 ≤ 2 px';
+ for(const id of ['geometry','gaps'])el(id).replaceChildren();
+ const byDelta=(a,b)=>b.delta-a.delta;
+ for(const c of [...s.controls].sort(byDelta).concat(s.unmatched)){
+  const tr=el('geometry').insertRow();
+  if(!c.actual||c.delta>2)tr.className='warn';
+  tr.onclick=()=>tr.classList.contains('selected')?highlight():highlight(c,tr);
+  for(const value of [c.kind,c.name,c.target||'—',c.ref.join(' '),c.actual?.join(' ')||'—',c.diff?.join(' ')||'未匹配'])tr.insertCell().textContent=value;
+ }
+ for(const gap of [...s.gaps].sort(byDelta)){
+  const tr=el('gaps').insertRow();
+  if(gap.delta>2)tr.className='warn';
+  for(const value of [gap.axis,gap.name,gap.ref,gap.actual,gap.delta])tr.insertCell().textContent=value;
+ }
+}
+function show(){
+ current=Math.max(0,data.findIndex(x=>x.id===location.hash.slice(1)));
+ const s=data[current];measure(s);
+ el('scene').value=s.id;
+ el('reason').textContent=s.note;
+ el('position').textContent=(current+1)+' / '+data.length;
+ el('ref').src='design/'+s.id+'.png';el('native').src='data/'+s.id+'.png';
+ el('status').textContent=s.missing.length?'状态检查缺项':'状态检查通过';
+ el('status').classList.toggle('bad',!!s.missing.length);
+ el('marks').textContent=(s.missing.length?s.missing:s.checks.split('|')).map(t=>t.startsWith('!')?'不显示 '+t.slice(1):t).join(' · ');
+ const near=s.anchors.filter(a=>a.delta<=1).length;
+ el('summary').textContent='矩形对照　'+near+' / '+s.anchors.length+' 个设计矩形在 1 px 内有原生候选';
+ el('rows').replaceChildren();
+ for(const a of s.anchors){
+  const r=el('rows').insertRow();if(a.delta>1)r.className='warn';
+  for(const v of [a.kind,a.reference.join('  '),a.candidate.join('  '),a.delta+' px'])r.insertCell().textContent=v;
+ }
+}
+function update(){
+ el('boards').classList.toggle('overlay',mode!=='pair');
+ el('boards').classList.toggle('diff',mode==='diff');
+ el('opacity').hidden=mode!=='overlay';el('native').style.opacity=mode==='overlay'?el('opacity').value/100:1;
+ for(const b of document.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',b.dataset.mode===mode);
+}
+for(const b of document.querySelectorAll('[data-mode]'))b.onclick=()=>{mode=b.dataset.mode;update()};
+el('opacity').oninput=update;
+el('actual').onclick=()=>el('actual').setAttribute('aria-pressed',el('boards').classList.toggle('actual'));
+el('scene').onchange=e=>location.hash=e.target.value;
+el('prev').onclick=()=>go(current-1);el('next').onclick=()=>go(current+1);
+addEventListener('keydown',e=>{if(['SELECT','INPUT'].includes(e.target.tagName))return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();go(current+(e.key==='ArrowLeft'?-1:1))}});
+addEventListener('hashchange',show);show();update();
+</script>
+</html>

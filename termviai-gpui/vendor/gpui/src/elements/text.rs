@@ -453,6 +453,13 @@ impl TextLayout {
             .with_context(|| format!("prepaint has not been performed on {text}"))
             .unwrap();
 
+        #[cfg(feature = "visual-test")]
+        crate::window::TEST_TEXT.with(|entries| {
+            if let Some(entries) = entries.borrow_mut().as_mut() {
+                entries.push(serde_json::json!([text, f32::from(bounds.origin.x), f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width), f32::from(bounds.size.height)]));
+            }
+        });
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();

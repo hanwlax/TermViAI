@@ -371,7 +371,7 @@ impl MetalRenderer {
             let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.device);
 
             let command_buffer =
-                self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size);
+                self.draw_primitives(scene, &mut instance_buffer, drawable.texture(), viewport_size);
 
             match command_buffer {
                 Ok(command_buffer) => {
@@ -416,11 +416,38 @@ impl MetalRenderer {
         }
     }
 
+    // Use the normal command encoder and atlas, but never read the display.
+    #[cfg(feature = "visual-test")]
+    pub(crate) fn render_test_image(&mut self, scene: &Scene) -> image::RgbaImage {
+        let size_px = self.layer.drawable_size();
+        let (width, height) = (size_px.width as u64, size_px.height as u64);
+        let descriptor = metal::TextureDescriptor::new();
+        descriptor.set_width(width);
+        descriptor.set_height(height);
+        descriptor.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+        descriptor.set_storage_mode(metal::MTLStorageMode::Shared);
+        descriptor.set_usage(metal::MTLTextureUsage::RenderTarget);
+        let target = self.device.new_texture(&descriptor);
+        let mut buffer = self.instance_buffer_pool.lock().acquire(&self.device);
+        let commands = self.draw_primitives(scene, &mut buffer, &target,
+            size((width as i32).into(), (height as i32).into())).unwrap();
+        commands.commit();
+        commands.wait_until_completed();
+        self.instance_buffer_pool.lock().release(buffer);
+        let mut result = image::RgbaImage::new(width as u32, height as u32);
+        target.get_bytes(result.as_mut_ptr().cast(), width * 4,
+            metal::MTLRegion::new_2d(0, 0, width, height), 0);
+        for pixel in result.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        result
+    }
+
     fn draw_primitives(
         &mut self,
         scene: &Scene,
         instance_buffer: &mut InstanceBuffer,
-        drawable: &metal::MetalDrawableRef,
+        drawable: &metal::TextureRef,
         viewport_size: Size<DevicePixels>,
     ) -> Result<metal::CommandBuffer> {
         let command_queue = self.command_queue.clone();
@@ -1158,7 +1185,7 @@ impl MetalRenderer {
 
 fn new_command_encoder<'a>(
     command_buffer: &'a metal::CommandBufferRef,
-    drawable: &'a metal::MetalDrawableRef,
+    drawable: &'a metal::TextureRef,
     viewport_size: Size<DevicePixels>,
     configure_color_attachment: impl Fn(&RenderPassColorAttachmentDescriptorRef),
 ) -> &'a metal::RenderCommandEncoderRef {
@@ -1167,7 +1194,7 @@ fn new_command_encoder<'a>(
         .color_attachments()
         .object_at(0)
         .unwrap();
-    color_attachment.set_texture(Some(drawable.texture()));
+    color_attachment.set_texture(Some(drawable));
     color_attachment.set_store_action(metal::MTLStoreAction::Store);
     configure_color_attachment(color_attachment);
 
