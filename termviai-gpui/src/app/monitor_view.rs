@@ -1248,16 +1248,9 @@ impl AppView {
             })
             .child(
                 div()
-                    .id("monitor-process-scroll")
-                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scrollers["monitor-process"])
-                    .vertical_scrollbar(&self.scrollers["monitor-process"])
-                    .px_5()
-                    .py_4()
-                    .child(content),
+                    .child(self.tool_scroll("monitor-process", content.px_5().py_4())),
             )
             .into_any_element()
     }

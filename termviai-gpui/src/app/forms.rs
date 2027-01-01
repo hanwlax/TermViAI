@@ -72,6 +72,25 @@ fn forward_host_detail(host: &Host, store: &HostStore) -> String {
 }
 
 impl Form {
+    fn saved_host_password_ref(&self, cx: &App) -> Option<&str> {
+        let FormKind::Host(Some(host)) = &self.kind else {
+            return None;
+        };
+        let id = host.own_credential_ref();
+        (self.mode == Authentication::Password
+            && !id.is_empty()
+            && self.fields["password"].read(cx).text().len() == 0)
+            .then_some(id)
+    }
+
+    pub(super) fn hide_password_preview(&mut self, w: &mut Window, cx: &App) {
+        if let Some((preview, _)) = self.password_preview.take()
+            && preview.focus_handle(cx).is_focused(w)
+        {
+            self.fields["password"].focus_handle(cx).focus(w);
+        }
+    }
+
     fn picker_selection_index(&self, host: &Host) -> Option<usize> {
         self.selected.iter().position(|picked| match self.kind {
             FormKind::Existing(_) => picked == host,
@@ -343,6 +362,7 @@ impl AppView {
             shortcut_editor: None,
             kind: kind.clone(),
             fields: BTreeMap::new(),
+            password_preview: None,
             mode: Authentication::Password,
             keychain: false,
             key: String::new(),
@@ -402,7 +422,7 @@ impl AppView {
                     (
                         "password",
                         String::new(),
-                        if h.credential_ref().is_empty() {
+                        if h.own_credential_ref().is_empty() {
                             "Password"
                         } else {
                             "••••••••"
@@ -766,6 +786,16 @@ impl AppView {
         let Some(input) = f.fields.get(key) else {
             return div().into_any_element();
         };
+        let input = Input::new(input)
+            .when(
+                matches!(key, "address" | "port" | "local" | "remote" | "path"),
+                |i| i.font_family("JetBrains Mono"),
+            )
+            .when(key == "password", |i| i.mask_toggle());
+        self.labeled_input(f, key, label, input)
+    }
+
+    fn labeled_input(&self, f: &Form, key: &str, label: &str, input: Input) -> AnyElement {
         div()
             .flex()
             .flex_col()
@@ -777,13 +807,8 @@ impl AppView {
                     .child(label.to_owned()),
             )
             .child(
-                Input::new(input)
+                input
                     .bg(self.c(self.col().field))
-                    .when(
-                        matches!(key, "address" | "port" | "local" | "remote" | "path"),
-                        |i| i.font_family("JetBrains Mono"),
-                    )
-                    .when(key == "password", |i| i.mask_toggle())
                     .when(f.field_errors.contains_key(key), |i| {
                         i.border_color(self.c(self.col().red))
                     }),
@@ -796,6 +821,54 @@ impl AppView {
             })
             .into_any_element()
     }
+
+    fn password_field(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
+        if f.saved_host_password_ref(cx).is_none() {
+            return self.field(f, "password", "Password");
+        }
+        let (input, label, icon, tip) = match &f.password_preview {
+            Some((preview, _)) => (
+                Input::new(preview).disabled(true),
+                "Saved password (read-only)",
+                IconName::EyeOff,
+                "Hide password",
+            ),
+            None => (
+                Input::new(&f.fields["password"]),
+                "Password",
+                IconName::Eye,
+                "Show saved password",
+            ),
+        };
+        let toggle = Button::new("show-host-password")
+            .icon(icon)
+            .xsmall()
+            .ghost()
+            .tooltip(tip)
+            .on_click(cx.listener(|s, _, w, cx| s.toggle_host_password(w, cx)));
+        self.labeled_input(f, "password", label, input.suffix(toggle))
+    }
+
+    pub(super) fn toggle_host_password(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.drawer else { return };
+        if f.password_preview.is_some() {
+            f.hide_password_preview(w, cx);
+        } else if let Some(id) = f.saved_host_password_ref(cx) {
+            match wezterm_ssh::credentials::load(id) {
+                Ok(Some(password)) => {
+                    let preview = cx.new(|cx| InputState::new(w, cx).default_value(password));
+                    preview.focus_handle(cx).focus(w);
+                    f.password_preview = Some((preview, Instant::now()));
+                }
+                Ok(None) => {
+                    self.show_toast("Saved password unavailable. Enter a new password.", cx)
+                }
+                Err(_) => self.show_toast("Could not read the saved password.", cx),
+            }
+        }
+        cx.notify();
+    }
+
     fn authentication_fields(
         &self,
         f: &Form,
@@ -825,7 +898,14 @@ impl AppView {
                         self.segment(("auth-mode", i), label, f.mode == mode)
                             .flex_1()
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.edit_form(pane, |f| f.mode = mode, cx)
+                                s.edit_form(
+                                    pane,
+                                    |f| {
+                                        f.password_preview = None;
+                                        f.mode = mode;
+                                    },
+                                    cx,
+                                )
                             }))
                     }),
                 ),
@@ -834,7 +914,7 @@ impl AppView {
             Authentication::Password => {
                 body = body
                     .child(self.field(f, "user", "Username"))
-                    .child(self.field(f, "password", "Password"));
+                    .child(self.password_field(f, cx));
             }
             Authentication::Key => {
                 body = body.child(self.field(f, "key_user", "Username")).child(

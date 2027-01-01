@@ -373,6 +373,15 @@ impl AppView {
         let mut saves = vec![];
         let mut changed = false;
         let mut ring = false;
+        if let Some(f) = &mut self.drawer
+            && let Some((preview, since)) = &f.password_preview
+            && (!w.is_window_active()
+                || !preview.focus_handle(cx).is_focused(w)
+                || since.elapsed() >= Duration::from_secs(15))
+        {
+            f.hide_password_preview(w, cx);
+            changed = true;
+        }
         for (&id, pane) in &mut self.panes {
             ring |= pane
                 .session

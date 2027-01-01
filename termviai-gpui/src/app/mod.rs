@@ -205,6 +205,8 @@ pub struct Form {
     shortcut_editor: Option<shortcut_settings::Editor>,
     kind: FormKind,
     fields: BTreeMap<&'static str, Entity<InputState>>,
+    // Keep the read-only preview out of the editable fields and their undo history.
+    password_preview: Option<(Entity<InputState>, Instant)>,
     mode: Authentication,
     keychain: bool,
     key: String,

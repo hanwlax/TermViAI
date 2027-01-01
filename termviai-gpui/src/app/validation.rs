@@ -1274,7 +1274,7 @@ mod tests {
                 }
                 // Exercise the two expanded read-only fields, including a refresh during selection.
                 let cwd = format!("/项目/{}", "long-directory/".repeat(10));
-                let command = format!("worker  --name '测试 & <job>'  {}", "--option=abc ".repeat(12));
+                let command = format!("worker  --name '测试 & <job>'  {}", "--option=abc ".repeat(240));
                 let fields = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
                 let _watch = cx.update(|cx| cx.observe_new({
                     let fields = fields.clone();
@@ -1324,6 +1324,26 @@ mod tests {
                         });
                     }
                 }).unwrap();
+                // At the end of a long command the thumb must still be draggable at the viewport bottom.
+                let (bottom, top) = cx.update_window(window.into(), |_, w, cx| {
+                    let scroll = app.read(cx).scrollers["monitor-process"].clone();
+                    scroll.scroll_to_bottom();
+                    w.refresh();
+                    w.draw(cx).clear();
+                    w.draw(cx).clear();
+                    let bounds = scroll.bounds();
+                    assert!(scroll.max_offset().height > bounds.size.height);
+                    assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+                    let x = f32::from(bounds.right()) - 8.;
+                    (coords(x, f32::from(bounds.bottom()) - 10.), coords(x, f32::from(bounds.top()) + 10.))
+                }).unwrap();
+                unsafe {
+                    SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(bottom));
+                    SendMessageW(hwnd, WM_MOUSEMOVE, Some(WPARAM(1)), Some(top));
+                    SendMessageW(hwnd, WM_LBUTTONUP, None, Some(top));
+                }
+                let offset = cx.update(|cx| app.read(cx).scrollers["monitor-process"].offset()).unwrap();
+                assert_eq!(offset.y, px(0.), "dragging the bottom thumb should return to the top");
                 // Exercise the full form layer, including its animated hitboxes and backdrop.
                 for (width, theme) in [(1280., super::Theme::Ink), (780., super::Theme::Navy), (550., super::Theme::Light)] {
                     unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(width, 820.))); }
@@ -1396,6 +1416,77 @@ mod tests {
                     })).unwrap();
                 }
                 unsafe { SendMessageW(hwnd, WM_SIZE, None, Some(coords(780., 820.))); }
+                // Use an in-memory fixture, never a credential from the Windows account.
+                let reference = "session-host-preview";
+                let fixture = "  测试 & spaces  ";
+                wezterm_ssh::credentials::save(reference, fixture, false).unwrap();
+                let eye = cx.update_window(window.into(), |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        let mut host = super::Host::quick_connect("user@preview.invalid").unwrap();
+                        host.credential_id = reference.into();
+                        s.change_store(w, cx, |store| {
+                            store.hosts.push(host.clone());
+                            Ok(())
+                        }).unwrap();
+                        s.open_form(FormKind::Host(Some(host)), w, cx);
+                        assert!(s.drawer.as_ref().unwrap().password_preview.is_none());
+                    });
+                    w.refresh();
+                    w.draw(cx).clear();
+                    let body = app.read(cx).scrollers["drawer-scroll"].bounds_for_item(0).unwrap();
+                    coords(f32::from(body.right()) - 43., f32::from(body.bottom()) - 36.)
+                }).unwrap();
+                for visible in [true, false, true] {
+                    unsafe {
+                        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(eye));
+                        SendMessageW(hwnd, WM_LBUTTONUP, None, Some(eye));
+                    }
+                    cx.update_window(window.into(), |_, w, cx| {
+                        w.refresh();
+                        w.draw(cx).clear();
+                        let f = app.read(cx).drawer.as_ref().unwrap();
+                        assert_eq!(f.password_preview.is_some(), visible);
+                        assert!(f.fields["password"].read(cx).value().is_empty());
+                        if let Some((preview, _)) = &f.password_preview {
+                            use gpui::EntityInputHandler;
+                            assert!(preview.focus_handle(cx).is_focused(w));
+                            preview.clone().update(cx, |input, cx| {
+                                input.replace_text_in_range(None, "edit", w, cx);
+                                assert!(input.value().as_ref() == fixture);
+                            });
+                        }
+                    }).unwrap();
+                }
+                cx.update_window(window.into(), |_, w, cx| app.update(cx, |s, cx| {
+                    s.save_form(w, cx);
+                    assert!(s.drawer.is_none());
+                    let mut host = super::HostStore::load().unwrap().hosts.pop().unwrap();
+                    assert_eq!(host.credential_id, reference);
+                    s.open_form(FormKind::Host(Some(host.clone())), w, cx);
+                    s.toggle_host_password(w, cx);
+                    let f = s.drawer.as_mut().unwrap();
+                    f.password_preview.as_mut().unwrap().1 -= std::time::Duration::from_secs(16);
+                    s.tick(w, cx);
+                    assert!(s.drawer.as_ref().unwrap().password_preview.is_none());
+                    let draft = s.drawer.as_ref().unwrap().fields["password"].clone();
+                    draft.update(cx, |i, cx| i.set_value("replacement", w, cx));
+                    s.toggle_host_password(w, cx);
+                    assert!(s.drawer.as_ref().unwrap().password_preview.is_none());
+                    assert!(draft.read(cx).value().as_ref() == "replacement");
+                    // Legacy hosts sometimes stored an Identity reference in both slots.
+                    host.identity_id = reference.into();
+                    host.authentication = Some(super::Authentication::Password);
+                    s.open_form(FormKind::Host(Some(host)), w, cx);
+                    s.toggle_host_password(w, cx);
+                    assert!(s.drawer.as_ref().unwrap().password_preview.is_none());
+                    let mut missing = super::Host::quick_connect("user@missing.invalid").unwrap();
+                    missing.credential_id = "session-missing".into();
+                    s.open_form(FormKind::Host(Some(missing)), w, cx);
+                    s.toggle_host_password(w, cx);
+                    assert!(s.drawer.as_ref().unwrap().password_preview.is_none());
+                    assert!(s.toast.take().unwrap().1.contains("unavailable"));
+                    s.close_form(w, cx);
+                })).unwrap();
                 let pin_path = super::HostStore::known_hosts_path();
                 std::fs::create_dir_all(pin_path.parent().unwrap()).unwrap();
                 std::fs::write(&pin_path, r#"{"example.test:22":"SHA256:test"}"#).unwrap();
