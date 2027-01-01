@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="595" viewBox="0 0 1080 595" role="img" aria-labelledby="title desc">
+<title id="title">网络中断后，按原会话和输出位置接回</title><desc id="desc">重连只请求原会话。服务端检查控制权和输出位置，区分连续补发与输出已覆盖两条路径，全程不重放输入。</desc>
+<g font-family="Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, Alibaba PuHuiTi, sans-serif">
+<rect x="0" y="0" width="1080" height="595" rx="16" fill="#f5f8fc" stroke="none"/>
+<text x="32" y="43" font-size="26" fill="#132c46" font-weight="700" text-anchor="start">02   /   网络中断后，按原会话和输出位置接回</text>
+<rect x="32" y="70" width="246" height="49" rx="11" fill="#132c46" stroke="none"/>
+<text x="155" y="102" font-size="19" fill="#fff" font-weight="700" text-anchor="middle">原窗格 A1</text>
+<path d="M155 119 L155 337" stroke="#aebfd0" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+<rect x="420" y="70" width="246" height="49" rx="11" fill="#132c46" stroke="none"/>
+<text x="543" y="102" font-size="19" fill="#fff" font-weight="700" text-anchor="middle">termviai-server</text>
+<path d="M543 119 L543 337" stroke="#aebfd0" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+<rect x="804" y="70" width="246" height="49" rx="11" fill="#132c46" stroke="none"/>
+<text x="927" y="102" font-size="19" fill="#fff" font-weight="700" text-anchor="middle">原 PTY 与 Shell</text>
+<path d="M927 119 L927 337" stroke="#aebfd0" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+<path d="M543 165 L155 165" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M155 165 l10 -6 v12 Z" fill="#2358ad"/>
+<text x="349" y="155" font-size="17" fill="#2358ad" font-weight="700" text-anchor="middle">输出数据，客户端记住下一位置 N</text>
+<path d="M927 165 L543 165" stroke="#006b60" stroke-width="2"  fill="none"/>
+<path d="M543 165 l10 -6 v12 Z" fill="#006b60"/>
+<text x="735" y="155" font-size="17" fill="#006b60" font-weight="700" text-anchor="middle">持续输出</text>
+<rect x="32" y="188" width="503" height="39" rx="11" fill="#ffead9" stroke="none"/>
+<text x="284" y="214" font-size="17" fill="#a34813" font-weight="700" text-anchor="middle">SSH 断开   ·   客户端停止输入和广播</text>
+<path d="M927 217 L543 217" stroke="#006b60" stroke-width="2"  fill="none"/>
+<path d="M543 217 l10 -6 v12 Z" fill="#006b60"/>
+<text x="735" y="207" font-size="17" fill="#006b60" font-weight="700" text-anchor="middle">继续读取，覆盖最旧数据</text>
+<path d="M155 274 L543 274" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M543 274 l-10 -6 v12 Z" fill="#2358ad"/>
+<text x="349" y="264" font-size="17" fill="#2358ad" font-weight="700" text-anchor="middle">重新认证后 ATTACH（A1，N）</text>
+<path d="M543 326 L155 326" stroke="#2358ad" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+<path d="M155 326 l10 -6 v12 Z" fill="#2358ad"/>
+<text x="349" y="316" font-size="17" fill="#2358ad" font-weight="700" text-anchor="middle">校验归属与控制权，更新连接编号</text>
+<text x="736" y="268" font-size="17" fill="#006b60" font-weight="700" text-anchor="middle">原 Shell 继续运行</text>
+<text x="736" y="298" font-size="16" fill="#49617a" font-weight="400" text-anchor="middle">不创建第二个 PTY</text>
+<rect x="32" y="355" width="497" height="127" rx="11" fill="#e3f4ee" stroke="#b6ded2"/>
+<rect x="551" y="355" width="497" height="127" rx="11" fill="#fff0e3" stroke="#f0d0b5"/>
+<text x="56" y="390" font-size="20" fill="#006b60" font-weight="700" text-anchor="start">位置 N 仍有效，且保留了解析状态</text>
+<text x="56" y="424" font-size="17" fill="#273e58" font-weight="400" text-anchor="start">从 N 开始补发缺失输出，接上实时数据。</text>
+<text x="56" y="455" font-size="17" fill="#273e58" font-weight="400" text-anchor="start">按字节位置去重，不重复显示已收到的内容。</text>
+<text x="575" y="390" font-size="20" fill="#a34813" font-weight="700" text-anchor="start">输出已覆盖，或本地画面状态已丢失</text>
+<text x="575" y="424" font-size="17" fill="#273e58" font-weight="400" text-anchor="start">标明缺口，重置显示并请求应用重绘。</text>
+<text x="575" y="455" font-size="17" fill="#273e58" font-weight="400" text-anchor="start">不盲目回放截断的控制序列。</text>
+<rect x="32" y="508" width="1016" height="58" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="540" y="544" font-size="18" fill="#132c46" font-weight="700" text-anchor="middle">会话已结束则显示失效。只有用户选择新建才会打开新 Shell，旧输入始终不重放。</text>
+</g>
+</svg>

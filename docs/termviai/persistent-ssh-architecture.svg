@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="510" viewBox="0 0 1080 510" role="img" aria-labelledby="title desc">
+<title id="title">同一台服务器上的多个持久化终端</title><desc id="desc">两台设备共用 root，通过 SSH 桥接到同一个用户级守护进程。每个持久化窗格对应一个独立的 PTY。</desc>
+<g font-family="Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, Alibaba PuHuiTi, sans-serif">
+<rect x="0" y="0" width="1080" height="510" rx="16" fill="#f5f8fc" stroke="none"/>
+<text x="32" y="43" font-size="26" fill="#132c46" font-weight="700" text-anchor="start">01   /   同一台服务器上的多个持久化终端</text>
+<rect x="295" y="70" width="759" height="363" rx="16" fill="#e7eef7" stroke="#d3dfeb"/>
+<text x="38" y="103" font-size="19" fill="#132c46" font-weight="700" text-anchor="start">Windows  ·  TermViAI</text>
+<text x="320" y="103" font-size="19" fill="#132c46" font-weight="700" text-anchor="start">Linux  ·  同一主机，共用 root 账号</text>
+<rect x="26" y="126" width="210" height="188" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<rect x="26" y="320" width="210" height="94" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="44" y="156" font-size="18" fill="#2358ad" font-weight="700" text-anchor="start">设备 A</text>
+<text x="44" y="349" font-size="18" fill="#006b60" font-weight="700" text-anchor="start">设备 B</text>
+<rect x="522" y="126" width="275" height="288" rx="11" fill="#132c46" stroke="none"/>
+<text x="659" y="154" font-size="23" fill="#fff" font-weight="700" text-anchor="middle">termviai-server</text>
+<text x="659" y="178" font-size="16" fill="#ccdef7" font-weight="400" text-anchor="middle">单实例  ·  共享资源预算</text>
+<rect x="40" y="189" width="180" height="44" rx="11" fill="#eaf2ff" stroke="none"/>
+<text x="130" y="217" font-size="18" fill="#2358ad" font-weight="700" text-anchor="middle">窗格 1    ·    A1</text>
+<path d="M220 211 L329 211" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M220 211 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M329 211 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="330" y="189" width="116" height="44" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="388" y="217" font-size="17" fill="#273e58" font-weight="700" text-anchor="middle">SSH 桥接</text>
+<path d="M446 211 L541 211" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M446 211 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M541 211 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="542" y="189" width="235" height="44" rx="11" fill="#eaf2ff" stroke="none"/>
+<text x="659" y="217" font-size="17" fill="#2358ad" font-weight="700" text-anchor="middle">会话 A1   ·   独立缓冲</text>
+<path d="M777 211 L842 211" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M777 211 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M842 211 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="843" y="182" width="188" height="58" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="937" y="208" font-size="18" fill="#2358ad" font-weight="700" text-anchor="middle">PTY 1</text>
+<text x="937" y="230" font-size="16" fill="#49617a" font-weight="400" text-anchor="middle">Shell 1</text>
+<rect x="40" y="252" width="180" height="44" rx="11" fill="#eaf2ff" stroke="none"/>
+<text x="130" y="280" font-size="18" fill="#2358ad" font-weight="700" text-anchor="middle">窗格 2    ·    A2</text>
+<path d="M220 274 L329 274" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M220 274 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M329 274 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="330" y="252" width="116" height="44" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="388" y="280" font-size="17" fill="#273e58" font-weight="700" text-anchor="middle">SSH 桥接</text>
+<path d="M446 274 L541 274" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M446 274 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M541 274 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="542" y="252" width="235" height="44" rx="11" fill="#eaf2ff" stroke="none"/>
+<text x="659" y="280" font-size="17" fill="#2358ad" font-weight="700" text-anchor="middle">会话 A2   ·   独立缓冲</text>
+<path d="M777 274 L842 274" stroke="#2358ad" stroke-width="2"  fill="none"/>
+<path d="M777 274 l10 -6 v12 Z" fill="#2358ad"/>
+<path d="M842 274 l-10 -6 v12 Z" fill="#2358ad"/>
+<rect x="843" y="245" width="188" height="58" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="937" y="271" font-size="18" fill="#2358ad" font-weight="700" text-anchor="middle">PTY 2</text>
+<text x="937" y="293" font-size="16" fill="#49617a" font-weight="400" text-anchor="middle">Shell 2</text>
+<rect x="40" y="361" width="180" height="44" rx="11" fill="#dff5ee" stroke="none"/>
+<text x="130" y="389" font-size="18" fill="#006b60" font-weight="700" text-anchor="middle">窗格 3    ·    B1</text>
+<path d="M220 383 L329 383" stroke="#006b60" stroke-width="2"  fill="none"/>
+<path d="M220 383 l10 -6 v12 Z" fill="#006b60"/>
+<path d="M329 383 l-10 -6 v12 Z" fill="#006b60"/>
+<rect x="330" y="361" width="116" height="44" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="388" y="389" font-size="17" fill="#273e58" font-weight="700" text-anchor="middle">SSH 桥接</text>
+<path d="M446 383 L541 383" stroke="#006b60" stroke-width="2"  fill="none"/>
+<path d="M446 383 l10 -6 v12 Z" fill="#006b60"/>
+<path d="M541 383 l-10 -6 v12 Z" fill="#006b60"/>
+<rect x="542" y="361" width="235" height="44" rx="11" fill="#dff5ee" stroke="none"/>
+<text x="659" y="389" font-size="17" fill="#006b60" font-weight="700" text-anchor="middle">会话 B1   ·   独立缓冲</text>
+<path d="M777 383 L842 383" stroke="#006b60" stroke-width="2"  fill="none"/>
+<path d="M777 383 l10 -6 v12 Z" fill="#006b60"/>
+<path d="M842 383 l-10 -6 v12 Z" fill="#006b60"/>
+<rect x="843" y="354" width="188" height="58" rx="11" fill="#fff" stroke="#d3dfeb"/>
+<text x="937" y="380" font-size="18" fill="#006b60" font-weight="700" text-anchor="middle">PTY 3</text>
+<text x="937" y="402" font-size="16" fill="#49617a" font-weight="400" text-anchor="middle">Shell 3</text>
+<text x="389" y="170" font-size="15" fill="#49617a" font-weight="400" text-anchor="middle">按连接建立</text>
+<text x="936" y="162" font-size="16" fill="#49617a" font-weight="400" text-anchor="middle">由服务端持有</text>
+<path d="M544 317 L775 317" stroke="#405b76" stroke-width="2"  fill="none"/>
+<text x="658" y="344" font-size="16" fill="#ccdef7" font-weight="400" text-anchor="middle">按设备区分会话</text>
+<text x="32" y="479" font-size="19" fill="#273e58" font-weight="700" text-anchor="start">断网时只断开桥接。重新登录后，窗格凭原会话 ID 找回各自的 PTY。</text>
+</g>
+</svg>

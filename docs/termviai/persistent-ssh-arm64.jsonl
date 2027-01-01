@@ -1,0 +1,40 @@
+{"n": 1, "phase": "idle", "seconds": 2.001, "cpu_pct": 0.0, "disk_delta": 0, "pss": 696, "rss": 1212, "fds": 14, "threads": 2, "disk": 0, "daemon_pss": 364, "daemon_hwm": 624, "files": 0}
+{"n": 1, "phase": "one_active", "seconds": 2.006, "cpu_pct": 0.101, "disk_delta": 0, "pss": 696, "rss": 1212, "fds": 14, "threads": 2, "disk": 0, "daemon_pss": 364, "daemon_hwm": 624, "files": 0}
+{"n": 1, "phase": "interactive", "seconds": 2.006, "cpu_pct": 0.089, "disk_delta": 0, "pss": 696, "rss": 1212, "fds": 14, "threads": 2, "disk": 0, "daemon_pss": 364, "daemon_hwm": 624, "files": 0}
+{"n": 1, "phase": "slow_reader", "seconds": 0.165, "cpu_pct": 6.973, "disk_delta": 0, "pss": 980, "rss": 1496, "fds": 15, "threads": 2, "disk": 0, "daemon_pss": 648, "daemon_hwm": 908, "files": 0, "MiB": 4.0}
+{"n": 1, "phase": "detached", "seconds": 0.501, "cpu_pct": 0.0, "disk_delta": 0, "pss": 852, "rss": 860, "fds": 7, "threads": 1, "disk": 0, "daemon_pss": 852, "daemon_hwm": 908, "files": 0}
+{"n": 1, "phase": "stream", "seconds": 4.303, "cpu_pct": 0.812, "disk_delta": 0, "pss": 956, "rss": 1472, "fds": 14, "threads": 2, "disk": 0, "daemon_pss": 624, "daemon_hwm": 908, "files": 0, "MiB": 4.0}
+{"n": 4, "phase": "idle", "seconds": 2.001, "cpu_pct": 0.0, "disk_delta": 0, "pss": 1024, "rss": 3068, "fds": 38, "threads": 5, "disk": 0, "daemon_pss": 308, "daemon_hwm": 724, "files": 0}
+{"n": 4, "phase": "one_active", "seconds": 2.006, "cpu_pct": 0.097, "disk_delta": 0, "pss": 1024, "rss": 3068, "fds": 38, "threads": 5, "disk": 0, "daemon_pss": 308, "daemon_hwm": 724, "files": 0}
+{"n": 4, "phase": "interactive", "seconds": 2.006, "cpu_pct": 0.329, "disk_delta": 0, "pss": 1024, "rss": 3068, "fds": 38, "threads": 5, "disk": 0, "daemon_pss": 308, "daemon_hwm": 724, "files": 0}
+{"n": 4, "phase": "slow_reader", "seconds": 0.426, "cpu_pct": 9.307, "disk_delta": 0, "pss": 2112, "rss": 4156, "fds": 39, "threads": 5, "disk": 0, "daemon_pss": 1396, "daemon_hwm": 1808, "files": 0, "MiB": 16.0}
+{"n": 4, "phase": "detached", "seconds": 0.501, "cpu_pct": 0.0, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1808, "files": 0}
+{"n": 4, "phase": "stream", "seconds": 4.302, "cpu_pct": 3.189, "disk_delta": 0, "pss": 2060, "rss": 4104, "fds": 38, "threads": 5, "disk": 0, "daemon_pss": 1348, "daemon_hwm": 1808, "files": 0, "MiB": 16.0}
+{"n": 16, "phase": "idle", "seconds": 2.003, "cpu_pct": 0.0, "disk_delta": 0, "pss": 2345, "rss": 10492, "fds": 134, "threads": 17, "disk": 0, "daemon_pss": 621, "daemon_hwm": 1108, "files": 0}
+{"n": 16, "phase": "one_active", "seconds": 2.01, "cpu_pct": 0.171, "disk_delta": 0, "pss": 2345, "rss": 10492, "fds": 134, "threads": 17, "disk": 0, "daemon_pss": 621, "daemon_hwm": 1108, "files": 0}
+{"n": 16, "phase": "interactive", "seconds": 2.008, "cpu_pct": 1.595, "disk_delta": 0, "pss": 2345, "rss": 10492, "fds": 134, "threads": 17, "disk": 0, "daemon_pss": 621, "daemon_hwm": 1108, "files": 0}
+{"n": 16, "phase": "slow_reader", "seconds": 0.935, "cpu_pct": 13.116, "disk_delta": 0, "pss": 6649, "rss": 14796, "fds": 135, "threads": 17, "disk": 0, "daemon_pss": 4925, "daemon_hwm": 5412, "files": 0, "MiB": 64.0}
+{"n": 16, "phase": "detached", "seconds": 0.501, "cpu_pct": 0.0, "disk_delta": 0, "pss": 4884, "rss": 4892, "fds": 22, "threads": 1, "disk": 0, "daemon_pss": 4884, "daemon_hwm": 5412, "files": 0}
+{"n": 16, "phase": "stream", "seconds": 4.5, "cpu_pct": 14.214, "disk_delta": 0, "pss": 6513, "rss": 14660, "fds": 134, "threads": 17, "disk": 0, "daemon_pss": 4781, "daemon_hwm": 5412, "files": 0, "MiB": 64.0}
+{"n": 32, "phase": "idle", "seconds": 2.005, "cpu_pct": 0.0, "disk_delta": 0, "pss": 4111, "rss": 20384, "fds": 262, "threads": 33, "disk": 0, "daemon_pss": 1111, "daemon_hwm": 1612, "files": 0}
+{"n": 32, "phase": "one_active", "seconds": 2.01, "cpu_pct": 0.167, "disk_delta": 0, "pss": 4111, "rss": 20384, "fds": 262, "threads": 33, "disk": 0, "daemon_pss": 1111, "daemon_hwm": 1612, "files": 0}
+{"n": 32, "phase": "interactive", "seconds": 2.009, "cpu_pct": 3.697, "disk_delta": 0, "pss": 4111, "rss": 20384, "fds": 262, "threads": 33, "disk": 0, "daemon_pss": 1111, "daemon_hwm": 1612, "files": 0}
+{"n": 32, "phase": "slow_reader", "seconds": 1.658, "cpu_pct": 15.875, "disk_delta": 0, "pss": 12695, "rss": 28968, "fds": 263, "threads": 33, "disk": 0, "daemon_pss": 9695, "daemon_hwm": 10200, "files": 0, "MiB": 128.0}
+{"n": 32, "phase": "detached", "seconds": 0.501, "cpu_pct": 0.0, "disk_delta": 0, "pss": 9176, "rss": 9184, "fds": 38, "threads": 1, "disk": 0, "daemon_pss": 9176, "daemon_hwm": 10200, "files": 0}
+{"n": 32, "phase": "stream", "seconds": 4.987, "cpu_pct": 23.636, "disk_delta": 0, "pss": 12699, "rss": 28972, "fds": 262, "threads": 33, "disk": 0, "daemon_pss": 9691, "daemon_hwm": 10200, "files": 0, "MiB": 128.0}
+{"n": 1, "phase": "churn_daemon_only", "seconds": 0.054, "cpu_pct": 0.408, "disk_delta": 0, "pss": 600, "rss": 608, "fds": 7, "threads": 1, "disk": 0, "daemon_pss": 600, "daemon_hwm": 624, "files": 0, "cycles": 1}
+{"n": 1, "phase": "churn_daemon_only", "seconds": 0.446, "cpu_pct": 5.013, "disk_delta": 0, "pss": 608, "rss": 616, "fds": 7, "threads": 1, "disk": 0, "daemon_pss": 608, "daemon_hwm": 624, "files": 0, "cycles": 100}
+{"n": 1, "phase": "churn_daemon_only", "seconds": 3.258, "cpu_pct": 5.896, "disk_delta": 0, "pss": 608, "rss": 616, "fds": 7, "threads": 1, "disk": 0, "daemon_pss": 608, "daemon_hwm": 632, "files": 0, "cycles": 1000}
+{"n": 1, "phase": "churn_daemon_only", "seconds": 32.082, "cpu_pct": 6.06, "disk_delta": 0, "pss": 608, "rss": 616, "fds": 7, "threads": 1, "disk": 0, "daemon_pss": 608, "daemon_hwm": 632, "files": 0, "cycles": 10000}
+{"n": 4, "phase": "offline_soak", "seconds": 10.001, "cpu_pct": 1.489, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 20.002, "cpu_pct": 1.523, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 30.002, "cpu_pct": 1.519, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 40.003, "cpu_pct": 1.499, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 50.004, "cpu_pct": 1.511, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 60.005, "cpu_pct": 1.523, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 70.006, "cpu_pct": 1.526, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 80.007, "cpu_pct": 1.53, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 90.008, "cpu_pct": 1.52, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 100.008, "cpu_pct": 1.524, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 110.01, "cpu_pct": 1.523, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
+{"n": 4, "phase": "offline_soak", "seconds": 120.001, "cpu_pct": 1.523, "disk_delta": 0, "pss": 1656, "rss": 1664, "fds": 10, "threads": 1, "disk": 0, "daemon_pss": 1656, "daemon_hwm": 1664, "files": 0}
