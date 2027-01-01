@@ -336,8 +336,53 @@ impl TerminalView {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Hit, MATCH_LIMIT, scan_row};
-    use wezterm_term::{CellAttributes, Line};
+    use super::{Hit, MATCH_LIMIT, scan, scan_row};
+    use std::sync::Arc;
+    use wezterm_term::{CellAttributes, Line, Terminal, TerminalConfiguration, TerminalSize};
+
+    #[test]
+    fn search_wrapped_history_across_alternate_screen_switches() {
+        #[derive(Debug)]
+        struct Config;
+        impl TerminalConfiguration for Config {
+            fn scrollback_size(&self) -> usize {
+                128
+            }
+            fn color_palette(&self) -> wezterm_term::color::ColorPalette {
+                Default::default()
+            }
+        }
+        let mut term = Terminal::new(
+            TerminalSize {
+                rows: 3,
+                cols: 16,
+                ..Default::default()
+            },
+            Arc::new(Config),
+            "TermViAI",
+            "test",
+            Box::new(Vec::new()),
+        );
+        // Evict five rows so the wrap falls inside the first 128-row scan batch.
+        term.advance_bytes(b"row0");
+        for row in 1..136 {
+            term.advance_bytes(format!("\r\nrow{row}"));
+        }
+        let expected: Vec<_> = (5..136)
+            .map(|row| Hit {
+                row,
+                start: 0,
+                end: 3,
+            })
+            .collect();
+        assert_eq!(scan(term.screen(), "row", true), expected);
+        term.advance_bytes(b"\x1b[?1049h\x1b[Hrow0\r\nrow1\r\nrow2\r\nrow3");
+        assert_eq!(scan(term.screen(), "row", true).len(), 3);
+        assert!(scan(term.screen(), "row0", true).is_empty());
+        term.advance_bytes(b"\x1b[?1049l");
+        assert_eq!(scan(term.screen(), "row", true), expected);
+    }
+
     #[test]
     fn match_ranges_use_display_columns_for_wide_and_combining_cells() {
         let line = Line::from_text("界Ae\u{301} 界a", &CellAttributes::default(), 0, None);

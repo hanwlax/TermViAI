@@ -35,6 +35,13 @@ impl Selection {
     pub fn has_extended(&self) -> bool {
         self.extended
     }
+    pub fn visible_range(&self) -> Option<(Cell, Cell)> {
+        if self.dragging && !self.extended {
+            None
+        } else {
+            self.range
+        }
+    }
     pub fn clear(&mut self) {
         *self = Self::default();
     }

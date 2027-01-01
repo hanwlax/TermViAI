@@ -1297,6 +1297,28 @@ fn test_alt_screen_region_scroll() {
 }
 
 #[test]
+fn physical_lines_across_wrapped_scrollback() {
+    let mut term = TestTerm::new(3, 8, 3);
+    term.print("0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7");
+    // Two evictions put the last two rows at the start of the ring buffer.
+    let screen = term.screen_mut();
+    screen.with_phys_lines_mut(3..5, |lines| {
+        *lines[0] = "A".into();
+        *lines[1] = "B".into();
+    });
+    let expected = ["2", "3", "4", "A", "B", "7"];
+    for range in [0..6, 0..4, 3..5, 4..5, 5..8, 6..6, 8..9] {
+        screen.with_phys_lines(range.clone(), |lines| {
+            let actual: Vec<_> = lines
+                .iter()
+                .map(|line| line.as_str().into_owned())
+                .collect();
+            assert_eq!(actual, expected[range.start.min(6)..range.end.min(6)]);
+        });
+    }
+}
+
+#[test]
 fn test_region_scrollback_limit() {
     // Ensure scrollback is truncated properly, when it reaches the line limit
     let mut term = TestTerm::new(4, 1, 2);

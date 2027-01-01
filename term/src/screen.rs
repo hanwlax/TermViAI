@@ -969,19 +969,9 @@ impl Screen {
     where
         F: FnMut(&[&Line]),
     {
-        let (first, second) = self.lines.as_slices();
-        let first_range = 0..first.len();
-        let second_range = first.len()..first.len() + second.len();
-        let first_range = phys_intersection(&first_range, &phys_range);
-        let second_range = phys_intersection(&second_range, &phys_range);
-
-        let mut lines: Vec<&Line> = Vec::with_capacity(phys_range.end - phys_range.start);
-        for line in &first[first_range] {
-            lines.push(line);
-        }
-        for line in &second[second_range] {
-            lines.push(line);
-        }
+        // Physical rows are relative to the deque even when its storage wraps.
+        let range = phys_intersection(&(0..self.lines.len()), &phys_range);
+        let lines: Vec<_> = self.lines.range(range).collect();
         func(&lines)
     }
 
@@ -989,22 +979,8 @@ impl Screen {
     where
         F: FnMut(&mut [&mut Line]),
     {
-        let (first, second) = self.lines.as_mut_slices();
-        let first_len = first.len();
-        let first_range = 0..first.len();
-        let second_range = first.len()..first.len() + second.len();
-        let first_range = phys_intersection(&first_range, &phys_range);
-        let second_range = phys_intersection(&second_range, &phys_range);
-
-        let mut lines: Vec<&mut Line> = Vec::with_capacity(phys_range.end - phys_range.start);
-        for line in &mut first[first_range] {
-            lines.push(line);
-        }
-        for line in &mut second[second_range.start.saturating_sub(first_len)
-            ..second_range.end.saturating_sub(first_len)]
-        {
-            lines.push(line);
-        }
+        let range = phys_intersection(&(0..self.lines.len()), &phys_range);
+        let mut lines: Vec<_> = self.lines.range_mut(range).collect();
         func(&mut lines)
     }
 

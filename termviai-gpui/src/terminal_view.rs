@@ -43,6 +43,7 @@ pub struct TerminalView {
     thumb_drag: Option<f32>,
     find: Option<find::FindState>,
     selection: Selection,
+    local_insert_down: bool,
     selection_press: Point<Pixels>,
     selection_pointer: Option<Point<Pixels>>,
     selection_tick: Instant,
@@ -173,6 +174,7 @@ impl TerminalView {
             thumb_drag: None,
             find: None,
             selection: Selection::default(),
+            local_insert_down: false,
             selection_press: Point::default(),
             selection_pointer: None,
             selection_tick: Instant::now(),
@@ -249,7 +251,7 @@ impl TerminalView {
         self.thumb_drag = None;
     }
     pub(crate) fn copy(&self, cx: &mut App) {
-        if let Some(range) = self.selection.range {
+        if let Some(range) = self.selection.visible_range() {
             let st = self.session.state.lock().unwrap();
             if let Some(text) = selected_text(st.term.screen(), range) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -273,6 +275,20 @@ impl TerminalView {
             return;
         }
         let k = &e.keystroke;
+        // Selection tools can synthesize Ctrl+Insert on mouse release. Forwarding
+        // it as CSI 2;5~ also resets scrollback and broadcasts the keystroke.
+        if k.key == "insert" {
+            if !e.is_held {
+                self.local_insert_down = is_selection_copy(k, &self.selection);
+                if self.local_insert_down {
+                    self.copy(cx);
+                }
+            }
+            if self.local_insert_down {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if k.modifiers.control && ["+", "=", "-"].contains(&k.key.as_str()) {
             self.font_size = (self.font_size + if k.key == "-" { -1. } else { 1. }).clamp(8., 64.);
             cx.notify();
@@ -560,11 +576,7 @@ impl TerminalView {
         let show_cursor = self.scroll < 0.01
             && cursor.visibility == termwiz::surface::CursorVisibility::Visible
             && (focused || (self.broadcast_cursor && connected));
-        let selection = if self.selection.dragging && !self.selection.has_extended() {
-            None
-        } else {
-            self.selection.range
-        };
+        let selection = self.selection.visible_range();
         w.with_content_mask(Some(ContentMask { bounds }), |w| {
             for (r, line) in lines.iter().enumerate() {
                 let y = bounds.top() + self.line * (r as f32 - fractional);
@@ -860,6 +872,10 @@ fn modifiers(m: Modifiers) -> KeyModifiers {
     }
     r
 }
+fn is_selection_copy(k: &Keystroke, selection: &Selection) -> bool {
+    k.key == "insert" && k.modifiers == Modifiers::control() && selection.visible_range().is_some()
+}
+
 fn key_code(k: &Keystroke) -> Option<KeyCode> {
     Some(match k.key.as_str() {
         "enter" => KeyCode::Enter,
@@ -910,6 +926,11 @@ impl Render for TerminalView {
             )
             .on_key_down(cx.listener(Self::key))
             .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
+                // Ctrl may already be up when Insert is released.
+                if e.keystroke.key == "insert" && std::mem::take(&mut s.local_insert_down) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(key) = key_code(&e.keystroke) {
                     if s.session.online() {
                         s.emit(Input::KeyUp(key, modifiers(e.keystroke.modifiers)), cx);
@@ -1105,6 +1126,41 @@ impl EntityInputHandler for TerminalView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         Some(0)
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::{Keystroke, Selection, is_selection_copy};
+
+    #[test]
+    fn ctrl_insert_copies_only_with_a_visible_local_selection() {
+        let copy = Keystroke::parse("ctrl-insert").unwrap();
+        let mut selection = Selection::default();
+        assert!(!is_selection_copy(&copy, &selection));
+        selection.begin((4, 3));
+        assert!(!is_selection_copy(&copy, &selection));
+        selection.extend((4, 8));
+        assert!(is_selection_copy(&copy, &selection));
+        assert!(selection.finish());
+        assert!(is_selection_copy(&copy, &selection));
+        for chord in [
+            "insert",
+            "shift-insert",
+            "ctrl-shift-insert",
+            "ctrl-c",
+            "pageup",
+        ] {
+            assert!(!is_selection_copy(
+                &Keystroke::parse(chord).unwrap(),
+                &selection
+            ));
+        }
+        selection.clear();
+        assert!(!is_selection_copy(&copy, &selection));
+        // Double/triple click selections have no drag history.
+        selection.range = Some(((4, 3), (4, 3)));
+        assert!(is_selection_copy(&copy, &selection));
     }
 }
 
