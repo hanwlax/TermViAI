@@ -76,8 +76,18 @@ pub(crate) struct Exec {
     pub env: Option<HashMap<String, String>>,
 }
 
+/// Final SSH peer verified on this transport, independent of subsequent pin changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VerifiedPeer {
+    pub hostname: String,
+    pub port: u16,
+    pub user: String,
+    pub digest: [u8; 32],
+}
+
 #[derive(Clone)]
 pub struct Session {
+    peer: Arc<std::sync::OnceLock<VerifiedPeer>>,
     tx: SessionSender,
     diagnostics: crate::ConnectionDiagnostics,
     // PTYs retain their own senders; only Session handles own this lifetime.
@@ -100,10 +110,15 @@ impl Drop for SessionLifetime {
 impl Session {
     fn from_sender(tx: SessionSender) -> Self {
         Self {
+            peer: Arc::default(),
             _lifetime: Arc::new(SessionLifetime { tx: tx.clone() }),
             tx,
             diagnostics: crate::ConnectionDiagnostics::default(),
         }
+    }
+
+    pub fn verified_peer(&self) -> Option<&VerifiedPeer> {
+        self.peer.get()
     }
 
     pub fn diagnostics(&self) -> crate::ConnectionDiagnostics {
@@ -169,7 +184,9 @@ impl Session {
         let now = Instant::now();
         let diagnostics = crate::ConnectionDiagnostics::new(&config);
 
+        let peer = Arc::default();
         let mut inner = SessionInner {
+            peer: Arc::clone(&peer),
             config,
             tunnel,
             tx_event,
@@ -192,6 +209,7 @@ impl Session {
         });
         let mut session = Self::from_sender(session_sender);
         session.diagnostics = diagnostics;
+        session.peer = peer;
         Ok((session, rx_event))
     }
 

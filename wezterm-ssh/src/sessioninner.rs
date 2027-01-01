@@ -107,6 +107,7 @@ pub(crate) struct ChannelInfo {
 pub(crate) type ChannelId = usize;
 
 pub(crate) struct SessionInner {
+    pub peer: std::sync::Arc<std::sync::OnceLock<crate::VerifiedPeer>>,
     pub config: ConfigMap,
     pub tunnel: Option<FileDescriptor>,
     pub tx_event: Sender<SessionEvent>,

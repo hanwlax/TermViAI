@@ -63,7 +63,15 @@ impl crate::sessioninner::SessionInner {
                     .context("requesting host verification")?;
                 smol::block_on(confirm.recv()).context("waiting for host verification")
             },
-        )
+        )?;
+        let _ = self.peer.set(crate::VerifiedPeer {
+            hostname: host.to_ascii_lowercase(),
+            port,
+            user: self.config.get("user").cloned().unwrap_or_default(),
+            digest: std::convert::TryFrom::try_from(digest)
+                .map_err(|_| anyhow::anyhow!("Bad SSH pin"))?,
+        });
+        Ok(())
     }
     #[cfg(feature = "libssh-rs")]
     pub fn host_verification_libssh(

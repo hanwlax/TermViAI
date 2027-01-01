@@ -1,4 +1,5 @@
 //! Opaque credential references; passwords never enter SSH options or JSON.
+#[cfg(windows)]
 use anyhow::Context;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -39,6 +40,28 @@ pub fn delete(id: &str) -> anyhow::Result<()> {
     platform::delete(id)
 }
 
+// Separate target namespace so a host password reference cannot read a device key.
+#[cfg(windows)]
+pub fn device_identity(create: impl FnOnce() -> anyhow::Result<String>) -> anyhow::Result<String> {
+    let target = || "TermViAI/device/v1".encode_utf16().chain(Some(0)).collect();
+    let root =
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
+            .join("TermViAI");
+    std::fs::create_dir_all(&root)?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("device.lock"))?;
+    lock.lock()?;
+    if let Some(value) = platform::load_target(target())? {
+        return Ok(value);
+    }
+    let value = create()?;
+    platform::save_target(target(), &value)?;
+    Ok(value)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -50,7 +73,9 @@ mod platform {
             .collect()
     }
     pub fn save(id: &str, password: &str) -> anyhow::Result<()> {
-        let mut target = target(id);
+        save_target(target(id), password)
+    }
+    pub(super) fn save_target(mut target: Vec<u16>, password: &str) -> anyhow::Result<()> {
         let mut bytes = password.as_bytes().to_vec();
         anyhow::ensure!(
             bytes.len() <= 2560,
@@ -73,8 +98,11 @@ mod platform {
         Ok(())
     }
     pub fn load(id: &str) -> anyhow::Result<Option<String>> {
+        load_target(target(id))
+    }
+    pub(super) fn load_target(target: Vec<u16>) -> anyhow::Result<Option<String>> {
         let mut entry = std::ptr::null_mut();
-        if unsafe { CredReadW(target(id).as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) } == 0 {
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut entry) } == 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(1168) {
                 return Ok(None);
