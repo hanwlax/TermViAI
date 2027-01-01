@@ -15,14 +15,21 @@ const MAX_STORED_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct Notice {
     pub id: u64,
-    pub sender: String,
-    pub tty: String,
-    pub date: String,
+    pub source: NoticeSource,
     pub body: String,
-    /// Original printable header/body. Framing CR/BEL/padding are not UI text.
-    pub original: String,
-    /// Exact bytes retained while the notification is in the session inbox.
+    /// Exact broadcast bytes. Locally generated notices have no wire data.
     pub wire: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub enum NoticeSource {
+    Broadcast {
+        sender: String,
+        tty: String,
+        date: String,
+        original: String,
+    },
+    SessionRestored,
 }
 #[derive(Default)]
 pub struct Inbox {
@@ -33,6 +40,18 @@ pub struct Inbox {
     bytes: usize,
 }
 impl Inbox {
+    pub(crate) fn session_restored(&mut self) {
+        // Repeated gaps share a single local notice. Preserve remote broadcasts.
+        self.items
+            .retain(|n| !matches!(n.source, NoticeSource::SessionRestored));
+        self.push(Notice {
+            id: 0,
+            source: NoticeSource::SessionRestored,
+            body: "Your original shell is connected. Some earlier output is unavailable. Refresh the screen if needed.".into(),
+            wire: Vec::new(),
+        });
+    }
+
     pub fn push(&mut self, mut notice: Notice) {
         self.next_id += 1;
         notice.id = self.next_id;
@@ -327,10 +346,12 @@ fn parse(bytes: &[u8]) -> Parsed {
                 cursor,
                 Notice {
                     id: 0,
-                    sender: sender.to_string(),
-                    tty: tty.to_string(),
-                    date: date.trim_end_matches("):").to_string(),
-                    original: format!("{}\n\n{}", header.trim_end(), body),
+                    source: NoticeSource::Broadcast {
+                        sender: sender.to_string(),
+                        tty: tty.to_string(),
+                        date: date.trim_end_matches("):").to_string(),
+                        original: format!("{}\n\n{}", header.trim_end(), body),
+                    },
                     body,
                     wire: bytes[..cursor].to_vec(),
                 },
@@ -472,7 +493,33 @@ mod tests {
         filter.feed(data.as_bytes(), now);
         let out = filter.feed(&[], now + WAIT);
         assert_eq!(out.notices.len(), 1);
-        assert_eq!(out.notices[0].sender, "root@localhost.localdomain");
+        assert!(
+            matches!(&out.notices[0].source, NoticeSource::Broadcast { sender, .. } if sender == "root@localhost.localdomain")
+        );
+    }
+    #[test]
+    fn restoration_notice_is_readable_clearable_and_does_not_stack() {
+        let mut inbox = Inbox::default();
+        let mut filter = Filter::default();
+        let now = Instant::now();
+        let data = frame("hello");
+        filter.feed(&data, now);
+        inbox.push(filter.feed(&[], now + WAIT).notices.remove(0));
+        inbox.session_restored();
+        inbox.mark_read();
+        assert_eq!(inbox.unread(), 0);
+        inbox.session_restored();
+        assert_eq!(inbox.unread(), 1);
+        assert_eq!(inbox.items.len(), 2);
+        assert!(matches!(
+            inbox.items[0].source,
+            NoticeSource::SessionRestored
+        ));
+        assert_eq!(inbox.items[1].wire, data);
+        assert_eq!(inbox.bytes, data.len());
+        inbox.clear();
+        assert_eq!(inbox.unread(), 0);
+        assert!(inbox.items.is_empty());
     }
     #[test]
     fn oversized_candidate_is_bounded_and_released() {

@@ -141,16 +141,33 @@ impl AppView {
     ) -> usize {
         self.reload_host_store(window, cx);
         let id = self.id();
-        self.install_pane(id, host, window, cx);
+        self.install_pane(id, host, Intent::Auto, window, cx);
         self.panes[&id].view.focus_handle(cx).focus(window);
         self.focused = Some(id);
         id
     }
 
-    fn install_pane(
+    pub(super) fn open_remote(
+        &mut self,
+        source: usize,
+        intent: Intent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.panes.get(&source).and_then(|p| p.host.clone()) else {
+            return;
+        };
+        let id = self.id();
+        self.install_pane(id, Some(host), intent, w, cx);
+        self.open_panes_tab(vec![id], cx);
+        self.focused = Some(id);
+        self.panes[&id].view.focus_handle(cx).focus(w);
+    }
+    pub(super) fn install_pane(
         &mut self,
         id: usize,
         host: Option<Host>,
+        intent: Intent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -160,13 +177,15 @@ impl AppView {
             .cloned();
         let saved_host = saved.is_some();
         let host = saved.or(host);
-        let session = Session::new_with_shell(
+        let session = Session::with_intent(
             id,
             host.clone(),
             &self.store,
             self.theme,
             self.settings.keepalive(),
             self.settings.local_shell,
+            intent,
+            self.panes.get(&id).map(|p| p.session.as_ref()),
         );
         let s = session.clone();
         let view = cx.new(|cx| {
@@ -222,7 +241,7 @@ impl AppView {
                 pending: BTreeMap::new(),
                 show_auth_logs: false,
                 error: String::new(),
-                recorded: false,
+                was_online: false,
                 auth_revision: 0,
                 auth_scroll: ScrollHandle::new(),
             },
@@ -369,6 +388,7 @@ impl AppView {
         cx.notify();
     }
     pub(super) fn tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.poll_closing(w, cx);
         let mut record = vec![];
         let mut saves = vec![];
         let mut changed = false;
@@ -383,6 +403,11 @@ impl AppView {
             changed = true;
         }
         for (&id, pane) in &mut self.panes {
+            changed |= pane
+                .session
+                .remote
+                .changed
+                .swap(false, std::sync::atomic::Ordering::AcqRel);
             ring |= pane
                 .session
                 .bells
@@ -398,9 +423,11 @@ impl AppView {
                     saves.push((id, hop));
                 }
             }
-            if pane.session.online() && !pane.recorded {
-                pane.recorded = true;
-                if pane.host.is_some() {
+            // PTY EOF can arrive without an authentication revision change.
+            let online = pane.session.online();
+            if online != pane.was_online {
+                pane.was_online = online;
+                if online && pane.host.is_some() {
                     record.push(id);
                 }
                 changed = true;
@@ -427,6 +454,7 @@ impl AppView {
         }
         if self.last_tick.elapsed() >= Duration::from_millis(500) {
             self.last_tick = Instant::now();
+            self.checkpoint(false, cx);
             self.reload_host_store(w, cx);
             if self.settings.npu_monitor_enabled {
                 let keepalive = self.settings.keepalive();
@@ -438,7 +466,9 @@ impl AppView {
             let mut manager = forwarding::manager().lock().unwrap();
             self.forwarding = manager.views();
             self.forwarding_error = manager.load_error.clone();
-            changed = true;
+            // Keep polling in the background. Only the live tool pages display
+            // sampled data and countdowns. Terminals track their own output.
+            changed |= matches!(self.page, Page::Monitor | Page::Forwarding);
         }
         if changed {
             cx.notify();
@@ -547,6 +577,15 @@ impl AppView {
     }
 
     fn restart_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.restart_with_control(id, false, w, cx);
+    }
+    pub(super) fn restart_with_control(
+        &mut self,
+        id: usize,
+        takeover: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pane = &self.panes[&id];
         if pane.saved_host
             && pane
@@ -564,19 +603,17 @@ impl AppView {
         let focused = pane.view.focus_handle(cx).is_focused(w);
         let host = pane.host.clone();
         pane.session.auth.cancel();
-        self.install_pane(id, host, w, cx);
+        let intent = pane
+            .session
+            .remote
+            .ticket()
+            .map(|ticket| Intent::Resume(ticket, takeover))
+            .unwrap_or(Intent::Auto);
+        self.install_pane(id, host, intent, w, cx);
         if focused {
             self.panes[&id].view.focus_handle(cx).focus(w);
         }
         cx.notify();
-    }
-    pub(super) fn request_close_tab(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.confirm_close() {
-            self.confirm = Some(Confirm::Tab(id));
-            cx.notify();
-        } else {
-            self.close_tab(id, w, cx);
-        }
     }
     pub(super) fn close_tab(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
@@ -600,13 +637,11 @@ impl AppView {
             }
         }
         self.menu = None;
-        self.confirm = None;
         cx.notify();
     }
     pub(super) fn close_pane(&mut self, id: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.monitor_terminals.contains(&id) {
             self.remove_monitor_terminal(id, w, cx);
-            self.confirm = None;
             return;
         }
         if let Some(index) = self
@@ -626,7 +661,6 @@ impl AppView {
             }
         }
         self.refresh_tab_names();
-        self.confirm = None;
         cx.notify();
     }
     pub(super) fn save_workspace(&mut self, id: usize) -> anyhow::Result<()> {
@@ -855,10 +889,18 @@ impl AppView {
                     })?;
                     self.drawer = None;
                 }
-                Confirm::TabGroup(id) => self.close_tab_group(id, w, cx),
-                Confirm::Tab(id) => self.close_tab(id, w, cx),
-                Confirm::Pane(id) => self.close_pane(id, w, cx),
+                Confirm::Close(plan) => self.apply_close(plan, false, w, cx)?,
+                Confirm::EndRemote(id, session) => {
+                    ensure!(
+                        self.panes
+                            .get(&id)
+                            .is_some_and(|p| Arc::ptr_eq(&p.session, &session)),
+                        "Terminal changed"
+                    );
+                    session.terminate_remote()?;
+                }
                 Confirm::Quit => {
+                    self.checkpoint(true, cx);
                     self.quit_allowed = true;
                     w.remove_window();
                 }

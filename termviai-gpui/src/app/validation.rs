@@ -197,6 +197,97 @@ mod tests {
     }
 
     #[test]
+    fn restart_restores_pane_bindings_groups_and_focus() {
+        native_test(
+            "restart_restores_pane_bindings_groups_and_focus",
+            super::super::recovery::tests::verify_window,
+        );
+    }
+
+    #[test]
+    fn idle_terminal_only_refreshes_when_status_changes() {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        native_test("idle_terminal_only_refreshes_when_status_changes", |cx| {
+            let mut app = None;
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        show: false,
+                        focus: false,
+                        ..Default::default()
+                    },
+                    |w, cx| {
+                        let view = cx.new(|cx| AppView::new(w, cx));
+                        view.update(cx, |s, cx| {
+                            // A missing hop fails locally without opening a socket.
+                            let mut host = super::Host::quick_connect("listing.invalid").unwrap();
+                            host.chain.push("missing-hop".into());
+                            s.connect(Some(host), w, cx);
+                        });
+                        app = Some(view.clone());
+                        cx.new(|cx| gpui_component::Root::new(view, w, cx))
+                    },
+                )
+                .unwrap();
+            let app = app.unwrap();
+            let view = app.read(cx);
+            let session = view.panes[&view.focused.unwrap()].session.clone();
+            cx.spawn(async move |cx| {
+                // Wait for the worker to stop before simulating a connected pane.
+                for _ in 0..100 {
+                    if session.state.lock().unwrap().ended {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+                {
+                    let mut state = session.state.lock().unwrap();
+                    assert!(state.ended);
+                    state.connected = true;
+                    state.ended = false;
+                    state.error.clear();
+                }
+                session.auth.update(super::Phase::Connected, String::new());
+                let poll = |cx: &mut gpui::AsyncApp| {
+                    cx.update_window(window.into(), |_, w, cx| {
+                        app.update(cx, |s, cx| {
+                            s.last_tick -= Duration::from_secs(1);
+                            s.tick(w, cx);
+                        });
+                    })
+                    .unwrap();
+                };
+                poll(cx);
+                let updates = Rc::new(Cell::new(0));
+                let _watch = cx
+                    .update(|cx| {
+                        let updates = updates.clone();
+                        cx.observe(&app, move |_, _| updates.set(updates.get() + 1))
+                    })
+                    .unwrap();
+                for _ in 0..5 {
+                    poll(cx);
+                }
+                assert_eq!(updates.get(), 0);
+
+                // Reader EOF can precede a change to the authentication phase.
+                {
+                    let mut state = session.state.lock().unwrap();
+                    state.connected = false;
+                    state.ended = true;
+                }
+                poll(cx);
+                assert_eq!(updates.get(), 1);
+                cx.update(|cx| cx.quit()).unwrap();
+            })
+            .detach();
+        });
+    }
+
+    #[test]
     fn host_edit_retries_failed_panes_and_preserves_connected_panes() {
         use super::{Authentication, Host, HostStore, Phase};
         use std::sync::Arc;
@@ -1657,7 +1748,7 @@ mod tests {
                     SendMessageW(hwnd, WM_LBUTTONUP, None, Some(close));
                 }
                 let closed = cx.update(|cx| matches!(app.read(cx).confirm,
-                    Some(super::Confirm::Pane(id)) if id == right)).unwrap();
+                    Some(super::Confirm::Close(ref plan)) if plan.scope == super::Scope::Pane(right))).unwrap();
                 if !(scrolled && closed) {
                     eprintln!("Right broadcast pane: scrollbar drag={scrolled}, close={closed}");
                     std::process::exit(1);

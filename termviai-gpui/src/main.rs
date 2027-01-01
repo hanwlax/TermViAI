@@ -84,7 +84,9 @@ fn main() {
             move |w, cx| {
                 let view = cx.new(|cx| app::AppView::new(w, cx));
                 view.update(cx, |s, cx| {
-                    s.initialize(local, w, cx);
+                    if local || validation.is_some() || !s.restore_at_startup(w, cx) {
+                        s.initialize(local, w, cx);
+                    }
                     if let Some(scene) = &validation {
                         s.validation_scene(scene, w, cx);
                     }

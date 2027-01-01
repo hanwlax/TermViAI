@@ -1020,6 +1020,22 @@ impl AppView {
                             })),
                     )
                     .child(self.status_dot(self.status_color(p.session.status())))
+                    .when_some(p.session.remote.ticket(), |d, ticket| {
+                        let status = if p
+                            .session
+                            .remote
+                            .expired
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            "Ended"
+                        } else {
+                            "Persistent"
+                        };
+                        d.child(
+                            self.mono(format!("{status} · {}", ticket.short_id()))
+                                .text_color(self.c(self.col().accent)),
+                        )
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -1085,12 +1101,7 @@ impl AppView {
                 self.close(("close-pane", id))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         cx.stop_propagation();
-                        if s.settings.confirm_close() {
-                            s.confirm = Some(Confirm::Pane(id));
-                            cx.notify();
-                        } else {
-                            s.close_pane(id, w, cx);
-                        }
+                        s.request_close(Scope::Pane(id), w, cx);
                     })),
             )
             .on_click(cx.listener(move |s, _, w, cx| {

@@ -9,7 +9,7 @@ use gpui_component::{
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use termviai_gpui::{
     session::Session,
-    terminal_notifications::Notice,
+    terminal_notifications::{Notice, NoticeSource},
     theme::{Colors, Theme},
 };
 
@@ -230,6 +230,10 @@ impl NoticeView {
         let n = if self.detailed { self.items.len() } else { 1 };
         for item in self.items.iter().take(n) {
             let id = item.id as usize;
+            let (icon, title) = match item.source {
+                NoticeSource::SessionRestored => (IconName::Info, "Session restored"),
+                NoticeSource::Broadcast { .. } => (IconName::Bell, "System broadcast"),
+            };
             let mut message = div()
                 .id(("notice", id))
                 .flex()
@@ -244,22 +248,25 @@ impl NoticeView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            Icon::new(IconName::Bell)
-                                .size(px(14.))
-                                .text_color(self.c(c.blue)),
-                        )
-                        .child(div().flex_1().text_size(px(13.)).child("System broadcast")),
-                )
-                .child(self.text(
+                        .child(Icon::new(icon).size(px(14.)).text_color(self.c(c.blue)))
+                        .child(div().flex_1().text_size(px(13.)).child(title)),
+                );
+            if let NoticeSource::Broadcast {
+                sender, tty, date, ..
+            } = &item.source
+            {
+                message = message.child(self.text(
                     ("notice-meta", id),
-                    &format!("{} · {}\n{}", item.sender, item.tty, item.date),
+                    &format!("{sender} · {tty}\n{date}"),
                     false,
                     w,
                     cx,
-                ))
-                .child(self.text(("notice-body", id), &item.body, false, w, cx));
-            if self.detailed {
+                ));
+            }
+            message = message.child(self.text(("notice-body", id), &item.body, false, w, cx));
+            if self.detailed
+                && let NoticeSource::Broadcast { original, .. } = &item.source
+            {
                 let raw = self.expanded.contains(&item.id);
                 let notice_id = item.id;
                 message = message.child(
@@ -286,7 +293,7 @@ impl NoticeView {
                             .rounded_md()
                             .font_family("JetBrains Mono")
                             .bg(self.c(c.code_bg))
-                            .child(self.text(("notice-raw", id), &item.original, true, w, cx)),
+                            .child(self.text(("notice-raw", id), original, true, w, cx)),
                     );
                 }
             }
@@ -338,6 +345,10 @@ impl Render for NoticeView {
             );
         }
         if !self.items.is_empty() {
+            let info_only = self
+                .items
+                .iter()
+                .all(|item| matches!(item.source, NoticeSource::SessionRestored));
             root = root.child(
                 div()
                     .id("notification-indicator")
@@ -358,7 +369,14 @@ impl Render for NoticeView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(Icon::new(IconName::Bell).size(px(13.))),
+                            .child(
+                                Icon::new(if info_only {
+                                    IconName::Info
+                                } else {
+                                    IconName::Bell
+                                })
+                                .size(px(13.)),
+                            ),
                     )
                     .when(self.unread > 0, |d| {
                         d.child(div().text_size(px(11.)).child(if self.unread > 99 {

@@ -1,11 +1,14 @@
 mod actions;
 mod chaining;
 mod chrome;
+mod closing;
+use closing::{ClosePlan, Scope};
 mod forms;
 mod monitor_panel;
 mod monitor_view;
 mod pages;
 mod palette;
+mod recovery;
 mod shortcut_settings;
 mod states;
 mod tabs;
@@ -30,7 +33,10 @@ use termviai_gpui::{
     hosts::*,
     layout::{Layout, QuadGrip, QuadSplit, Side},
     monitor,
-    session::{self, PaneStatus, Session},
+    session::{
+        self, PaneStatus, Session,
+        persistent::{Intent, Ticket},
+    },
     settings::{LocalShell, MonitorSort, MonitorViewMode, Settings},
     tab_policy, tab_strip,
     theme::{Colors, Theme},
@@ -165,7 +171,7 @@ pub struct Pane {
     pending: BTreeMap<usize, Pending>,
     show_auth_logs: bool,
     error: String,
-    recorded: bool,
+    was_online: bool,
     auth_revision: u64,
     auth_scroll: ScrollHandle,
 }
@@ -234,6 +240,7 @@ pub struct Form {
 }
 #[derive(Clone)]
 pub enum MenuKind {
+    Remote(usize),
     Pane(usize, usize),
     Saved(SavedWorkspace),
     SavedGroup(SavedTabGroup),
@@ -251,13 +258,12 @@ pub enum MenuKind {
 }
 #[derive(Clone)]
 pub enum Confirm {
+    EndRemote(usize, Arc<Session>),
     Host(Host),
     Group(HostGroup),
     Key(KeyFile),
     Identity(Identity),
-    Tab(usize),
-    TabGroup(usize),
-    Pane(usize),
+    Close(ClosePlan),
     Quit,
     Stop(usize, Vec<monitor::Process>),
     Forward(String),
@@ -294,6 +300,7 @@ impl Render for ResizeDrag {
 }
 
 pub struct AppView {
+    recovery: Option<recovery::Recovery>,
     host_file_stamp: Option<(std::time::SystemTime, u64)>,
     store: HostStore,
     known_hosts: Result<BTreeMap<String, String>, String>,
@@ -321,6 +328,7 @@ pub struct AppView {
     drawer: Option<Form>,
     menu: Option<(MenuKind, Point<Pixels>)>,
     confirm: Option<Confirm>,
+    closing: Vec<(ClosePlan, Instant)>,
     focus: FocusHandle,
     drag_source: Option<Drag>,
     drop_target: Option<(usize, usize, Side)>,
@@ -465,6 +473,7 @@ impl AppView {
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |s, cx| {
                 if s.quit_allowed || s.panes.is_empty() || !s.settings.confirm_close() {
+                    s.checkpoint(true, cx);
                     return true;
                 }
                 s.confirm = Some(Confirm::Quit);
@@ -485,6 +494,7 @@ impl AppView {
         })
         .detach();
         Self {
+            recovery: None,
             host_file_stamp,
             store,
             known_hosts: Ok(BTreeMap::new()),
@@ -512,6 +522,7 @@ impl AppView {
             drawer: None,
             menu: None,
             confirm: None,
+            closing: Vec::new(),
             focus: cx.focus_handle(),
             drag_source: None,
             drop_target: None,

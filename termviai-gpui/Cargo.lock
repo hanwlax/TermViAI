@@ -6723,6 +6723,7 @@ dependencies = [
  "log",
  "portable-pty",
  "raw-window-handle",
+ "ring",
  "serde",
  "serde_json",
  "smol",

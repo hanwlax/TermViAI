@@ -17,6 +17,7 @@ gpui = { path = "vendor/gpui" }
 
 [dependencies]
 anyhow = "1"
+ring = "0.17"
 fastrand = "2"
 gpui = "=0.2.2"
 gpui-component = { version = "=0.5.1", default-features = false }

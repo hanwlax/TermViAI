@@ -98,12 +98,7 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, preserve_input_focus)
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
-                if s.settings.confirm_close() && s.panes[&id].session.online() {
-                    s.confirm = Some(Confirm::Pane(id));
-                    cx.notify();
-                } else {
-                    s.remove_monitor_terminal(id, w, cx);
-                }
+                s.request_close(Scope::Pane(id), w, cx);
             }))
     }
     pub(super) fn monitor_panel(&self, id: usize, cx: &mut Context<Self>) -> Div {

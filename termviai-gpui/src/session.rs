@@ -1,5 +1,6 @@
 //! Native view adapter around the *existing* TermViAI terminal and SSH engines.
 //! UI threads never perform socket reads, SSH authentication or PTY writes.
+pub mod persistent;
 use crate::{
     authentication::{self, Candidate, Control, Phase},
     hosts::{Authentication, Host, HostStore},
@@ -8,6 +9,7 @@ use crate::{
     theme::Theme,
 };
 use anyhow::{Context, ensure};
+use persistent::{Intent, Link};
 use portable_pty::{Child, MasterPty, PtySize};
 use std::{
     io::{Read, Write},
@@ -63,6 +65,7 @@ fn send_clipboard_paste(term: &mut Terminal, text: &str) -> anyhow::Result<()> {
     term.send_paste(&text)
 }
 enum Request {
+    Terminate,
     Input(Vec<u8>),
 }
 struct Writer(SyncSender<Request>);
@@ -142,6 +145,7 @@ impl State {
     }
 }
 pub struct Session {
+    pub remote: Arc<Link>,
     pub id: usize,
     pub host: Option<Host>,
     pub state: Arc<Mutex<State>>,
@@ -223,6 +227,27 @@ impl Session {
         keepalive: u64,
         local_shell: LocalShell,
     ) -> Arc<Self> {
+        Self::with_intent(
+            id,
+            host,
+            store,
+            theme,
+            keepalive,
+            local_shell,
+            Intent::Auto,
+            None,
+        )
+    }
+    pub fn with_intent(
+        id: usize,
+        host: Option<Host>,
+        store: &HostStore,
+        theme: Theme,
+        keepalive: u64,
+        local_shell: LocalShell,
+        intent: Intent,
+        previous: Option<&Session>,
+    ) -> Arc<Self> {
         let route = host
             .as_ref()
             .map(|h| {
@@ -245,7 +270,7 @@ impl Session {
             Ok(None) => (Vec::new(), None),
             Err(err) => (host.iter().cloned().collect(), Some(Err(err))),
         };
-        Self::start(id, host, theme, local_shell, nodes, plan)
+        Self::start(id, host, theme, local_shell, nodes, plan, intent, previous)
     }
     fn start(
         id: usize,
@@ -254,6 +279,8 @@ impl Session {
         local_shell: LocalShell,
         route: Vec<Host>,
         plan: Option<anyhow::Result<Vec<Vec<Candidate>>>>,
+        intent: Intent,
+        previous: Option<&Session>,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::sync_channel(64);
         let bells = Arc::new(AtomicU64::new(0));
@@ -273,7 +300,22 @@ impl Session {
         if host.is_none() {
             term.enable_conpty_quirks();
         }
+        let remote = Arc::new(Link::for_intent(&intent));
+        let mut bytes = 0;
+        let mut filter = BroadcastFilter::default();
+        let mut notices = Inbox::default();
+        if matches!(intent, Intent::Resume(..))
+            && let Some(previous) = previous
+        {
+            let mut old = previous.state.lock().unwrap();
+            std::mem::swap(&mut term, &mut old.term);
+            filter = std::mem::take(&mut old.broadcast_filter);
+            notices = std::mem::take(&mut old.notifications);
+            bytes = old.bytes;
+            term.replace_writer(Box::new(std::io::sink()));
+        }
         let s = Arc::new(Self {
+            remote: remote.clone(),
             id,
             host: host.clone(),
             route,
@@ -282,9 +324,9 @@ impl Session {
                 connected: false,
                 ended: false,
                 error: String::new(),
-                bytes: 0,
-                notifications: Inbox::default(),
-                broadcast_filter: BroadcastFilter::default(),
+                bytes,
+                notifications: notices,
+                broadcast_filter: filter,
             })),
             auth: Control::new(),
             revision: Arc::new(AtomicU64::new(0)),
@@ -301,6 +343,15 @@ impl Session {
             let mut diagnostics = wezterm_ssh::ConnectionDiagnostics::default();
             let mut end_reason = "worker_finished";
             let result = (|| -> anyhow::Result<()> {
+                if let Intent::Offline(_, reason) = &intent {
+                    anyhow::bail!("{reason}");
+                }
+                if let Intent::Resume(ticket, _) = &intent {
+                    ensure!(
+                        host.as_ref().is_some_and(|h| ticket.matches_host(h)),
+                        "SSH destination changed. Original session preserved."
+                    );
+                }
                 let (pty, mut child): (Box<dyn MasterPty + Send>, Box<dyn Child + Send + Sync>) =
                     if let Some(plan) = plan {
                         let plans = plan?;
@@ -328,6 +379,24 @@ impl Session {
                         }
                         let session = upstream.context("Empty SSH route")?;
                         diagnostics = session.diagnostics();
+                        ensure!(!cancelled.load(Ordering::Acquire), "Connection closed");
+                        let Some(current) = weak.upgrade() else {
+                            return Ok(());
+                        };
+                        let size = pty_size(current.state.lock().unwrap().term.get_size());
+                        drop(current);
+                        if let Some(stream) =
+                            persistent::open(&session, &remote, &intent, size, &cancelled)?
+                        {
+                            diagnostics.terminal_started(id);
+                            return stream.run(weak.clone(), rx, cancelled.clone());
+                        }
+                        if remote.available()
+                            && let Some(s) = weak.upgrade()
+                        {
+                            s.state.lock().unwrap().error =
+                                "Persistent capacity reached. Opened ordinary SSH.".into();
+                        }
                         ensure!(!cancelled.load(Ordering::Acquire), "Connection closed");
                         let (pty, child) = smol::block_on(session.request_pty(
                             "xterm-256color",
@@ -407,6 +476,7 @@ impl Session {
                         break;
                     }
                     match rx.recv_timeout(Duration::from_millis(30)) {
+                        Ok(Request::Terminate) => anyhow::bail!("Not a persistent session"),
                         Ok(Request::Input(b)) => {
                             writer.write_all(&b)?;
                             writer.flush()?;
@@ -440,6 +510,7 @@ impl Session {
                 drop(pty);
                 Ok(())
             })();
+            remote.reset_transport();
             if let Err(e) = &result {
                 diagnostics.terminal_ended("worker_error", Some(&format!("{e:#}")));
             } else if end_reason != "child_exit" {
@@ -457,6 +528,15 @@ impl Session {
             }
         });
         s
+    }
+    pub fn terminate_remote(&self) -> anyhow::Result<()> {
+        ensure!(
+            self.online() && self.remote.ticket().is_some(),
+            "Persistent session unavailable"
+        );
+        self.tx
+            .try_send(Request::Terminate)
+            .context("Terminal queue unavailable")
     }
     pub fn status(&self) -> PaneStatus {
         let state = self.state.lock().unwrap();
@@ -930,6 +1010,233 @@ mod tests {
             wait_for(s, || s.state.lock().unwrap().ended);
         }
     }
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "Run via tests/persistent_ssh.py with ephemeral sshd keys"]
+    fn persistent_openssh_loopback() {
+        let root = std::env::var("TERMVIAI_LOOPBACK").unwrap();
+        let mode = std::fs::read_to_string(format!("{root}/mode")).unwrap();
+        let loopback_config = || {
+            let mut config = wezterm_ssh::Config::new().for_host("127.0.0.1");
+            for (k, v) in [
+                ("hostname", "127.0.0.1".to_owned()),
+                ("port", std::env::var("TERMVIAI_PORT").unwrap()),
+                ("user", std::env::var("TERMVIAI_TEST_USER").unwrap()),
+                ("wezterm_ssh_backend", "libssh".into()),
+                ("termviai_auth_attempt", "yes".into()),
+                ("termviai_auth_mode", "key".into()),
+                ("termviai_identity_file", format!("{root}/client")),
+                (
+                    wezterm_ssh::known_hosts::CONFIG_KEY,
+                    format!("{root}/pins.json"),
+                ),
+                ("termviai_no_ssh_config", "yes".into()),
+                ("connecttimeout", "5".into()),
+            ] {
+                config.insert(k.into(), v);
+            }
+            config
+        };
+        if mode == "cached-exec" {
+            // Like the monitor, retain the authenticated transport but drop
+            // each completed exec channel. Cross a keepalive deadline while
+            // idle and verify the next request wakes the same connection.
+            let mut config = loopback_config();
+            config.insert("serveraliveinterval".into(), "1".into());
+            let (ssh, events) = wezterm_ssh::Session::connect(config).unwrap();
+            loop {
+                match events.recv_blocking().unwrap() {
+                    wezterm_ssh::SessionEvent::Banner(_) => {}
+                    wezterm_ssh::SessionEvent::Authenticated => break,
+                    event => panic!("Unexpected fixture authentication event: {event:?}"),
+                }
+            }
+            for _ in 0..3 {
+                thread::sleep(Duration::from_millis(1250));
+                let mut exec = smol::block_on(ssh.exec("termviai-server --version", None)).unwrap();
+                let mut out = String::new();
+                exec.stdout.read_to_string(&mut out).unwrap();
+                assert!(out.contains("protocol 1"));
+                assert!(exec.child.wait().unwrap().success());
+            }
+            return;
+        }
+        let connect = |id, intent, previous: Option<&Session>| {
+            let plan = Candidate {
+                label: "loopback".into(),
+                config: loopback_config(),
+                error: None,
+            };
+            let s = Session::start(
+                id,
+                Some(Host {
+                    address: "127.0.0.1".into(),
+                    port: std::env::var("TERMVIAI_PORT").unwrap().parse().unwrap(),
+                    ..Host::default()
+                }),
+                Theme::Ink,
+                LocalShell::default(),
+                vec![Host::default()],
+                Some(Ok(vec![vec![plan]])),
+                intent,
+                previous,
+            );
+            let mut seen = None;
+            wait_for(&s, || {
+                let v = s.auth.view();
+                if v.phase == Phase::Verify && seen != Some(v.revision) {
+                    s.auth.answer_host(v.revision, true).unwrap();
+                    seen = Some(v.revision);
+                }
+                assert!(v.phase != Phase::Waiting, "auth failed: {}", v.error);
+                s.online() || s.state.lock().unwrap().ended
+            });
+            s
+        };
+        if mode.starts_with("restart-") {
+            persistent::fixture_identity(&std::path::Path::new(&root).join("test-device"));
+            let path = format!("{root}/bindings.json");
+            if mode == "restart-save" {
+                let sessions: Vec<_> = (1..=4).map(|id| connect(id, Intent::Auto, None)).collect();
+                let mut bindings = Vec::new();
+                for s in &sessions {
+                    assert!(s.online(), "{}", s.state.lock().unwrap().error);
+                    s.send(
+                        format!(
+                            "stty -echo; pane={}; original=$$; echo saved-\"ok\"\r",
+                            s.id
+                        )
+                        .as_bytes(),
+                    )
+                    .unwrap();
+                    wait_for(s, || screen_text(s).contains("saved-ok"));
+                    bindings.push(s.remote.ticket().unwrap());
+                }
+                std::fs::write(path, serde_json::to_vec(&bindings).unwrap()).unwrap();
+                for s in &sessions {
+                    s.cancel.store(true, Ordering::Release);
+                    wait_for(s, || s.state.lock().unwrap().ended);
+                }
+            } else {
+                let bindings: Vec<persistent::Ticket> =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let mut restored = Vec::new();
+                for id in [4, 2, 1, 3] {
+                    let s = connect(id, Intent::Resume(bindings[id - 1].clone(), false), None);
+                    assert!(s.online(), "{}", s.state.lock().unwrap().error);
+                    s.send(
+                        format!("test \"$original:$pane\" = \"$$:{id}\" && echo restored-\"ok\"\r")
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                    wait_for(&s, || screen_text(&s).contains("restored-ok"));
+                    restored.push(s);
+                }
+                // End a group while leaving the fourth channel untouched.
+                for s in &restored[..3] {
+                    s.terminate_remote().unwrap();
+                }
+                for s in &restored[..3] {
+                    wait_for(s, || s.state.lock().unwrap().ended);
+                    assert!(s.remote.expired.load(Ordering::Acquire));
+                    assert!(s.state.lock().unwrap().error.is_empty());
+                }
+                let remaining = &restored[3];
+                remaining.remote.refresh();
+                wait_for(remaining, || remaining.remote.items().is_some());
+                let rows = remaining.remote.items().unwrap().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].0.binding(), bindings[2].binding());
+                assert!(rows[0].1 && remaining.online());
+                remaining.terminate_remote().unwrap();
+                wait_for(remaining, || {
+                    remaining.remote.expired.load(Ordering::Acquire)
+                });
+            }
+            return;
+        }
+        let first = connect(801, Intent::Auto, None);
+        assert!(first.online(), "{}", first.state.lock().unwrap().error);
+        if mode != "installed" {
+            assert!(first.remote.ticket().is_none() && !first.remote.available());
+            wait_for(&first, || screen_text(&first).contains("ordinary-ready"));
+            return;
+        }
+        assert!(first.remote.available());
+        first
+            .send(b"stty -echo; x=$$; echo persistent-\"ready\"\r")
+            .unwrap();
+        wait_for(&first, || screen_text(&first).contains("persistent-ready"));
+        let busy = connect(
+            803,
+            Intent::Resume(first.remote.ticket().unwrap(), false),
+            None,
+        );
+        assert!(!busy.online() && busy.remote.busy.load(Ordering::Acquire));
+        assert!(first.online());
+        let full = connect(802, Intent::Auto, None);
+        assert!(full.remote.available() && full.remote.ticket().is_none());
+        wait_for(&full, || screen_text(&full).contains("ordinary-ready"));
+        first.send(b"echo waiting-for-detach; while [ ! -e go ]; do sleep .05; done; echo offline-output; touch sent\r").unwrap();
+        wait_for(&first, || {
+            screen_text(&first).contains("waiting-for-detach")
+        });
+        first.cancel.store(true, Ordering::Release);
+        wait_for(&first, || first.state.lock().unwrap().ended);
+        std::fs::write(format!("{root}/go"), "").unwrap();
+        wait_for(&first, || {
+            std::path::Path::new(&format!("{root}/sent")).exists()
+        });
+        let ticket = first.remote.ticket().unwrap();
+        full.remote.refresh();
+        wait_for(&full, || full.remote.items().is_some());
+        let items = full.remote.items().unwrap().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0.short_id(), ticket.short_id());
+        std::fs::write(format!("{root}/mode"), "missing").unwrap();
+        let ordinary = connect(804, Intent::Auto, None);
+        assert!(
+            ordinary.online() && !ordinary.remote.available() && ordinary.remote.ticket().is_none()
+        );
+        let unavailable = connect(801, Intent::Resume(ticket.clone(), false), Some(&first));
+        assert!(!unavailable.online() && unavailable.remote.ticket().is_some());
+        std::fs::write(format!("{root}/mode"), "installed").unwrap();
+        let second = connect(
+            801,
+            Intent::Resume(ticket.clone(), true),
+            Some(&unavailable),
+        );
+        assert!(second.online(), "{}", second.state.lock().unwrap().error);
+        second
+            .send(b"test \"$$\" = \"$x\" && echo same-\"process\"\r")
+            .unwrap();
+        wait_for(&second, || screen_text(&second).contains("same-process"));
+        assert!(screen_text(&second).contains("persistent-ready"));
+        assert_eq!(screen_text(&second).matches("offline-output").count(), 1);
+        // A new pane from the remote list has no parser state. It must
+        // report a gap and start at the live boundary.
+        let restored = connect(805, Intent::Resume(items[0].0.clone(), true), None);
+        assert!(restored.online());
+        {
+            let state = restored.state.lock().unwrap();
+            assert!(state.error.is_empty());
+            assert!(matches!(
+                state.notifications.items[0].source,
+                crate::terminal_notifications::NoticeSource::SessionRestored
+            ));
+        }
+        restored
+            .send(b"test \"$$\" = \"$x\" && echo list-resumed\r")
+            .unwrap();
+        wait_for(&restored, || {
+            screen_text(&restored).contains("list-resumed")
+        });
+        restored.terminate_remote().unwrap();
+        wait_for(&restored, || restored.state.lock().unwrap().ended);
+        let expired = connect(805, Intent::Resume(ticket, false), Some(&restored));
+        assert!(!expired.online() && expired.remote.expired.load(Ordering::Acquire));
+        assert!(expired.remote.ticket().is_some());
+    }
     fn fixture_candidate(logs: &std::path::Path) -> Candidate {
         let dir = std::env::var("TERMVIAI_AUTH_FIXTURE").unwrap();
         let mut config = wezterm_ssh::Config::new().for_host("127.0.0.1");
@@ -964,6 +1271,8 @@ mod tests {
             LocalShell::default(),
             vec![Host::default()],
             Some(Ok(vec![vec![fixture_candidate(logs)]])),
+            Intent::Auto,
+            None,
         );
         let mut revision = u64::MAX;
         wait_for(&s, || {
@@ -1087,6 +1396,8 @@ mod tests {
             LocalShell::default(),
             vec![Host::default(), Host::default()],
             Some(Ok(vec![vec![jump], vec![target]])),
+            Intent::Auto,
+            None,
         );
         let trust = |v: &authentication::View| {
             if v.phase == Phase::Verify {

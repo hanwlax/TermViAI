@@ -95,6 +95,13 @@ fn activate_window_control(area: WindowControlArea, window: &Window) {
 
 #[derive(Clone)]
 enum MenuAction {
+    RemoteList(usize, Point<Pixels>),
+    Resume(usize, Ticket),
+    CloseRemote(usize),
+    EndRemote(usize),
+    TakeOver(usize),
+    Ordinary(usize),
+    Disabled,
     SelectHost(Host),
     RemoveSaved(SavedWorkspace),
     RenameWorkspace(SavedWorkspace),
@@ -326,7 +333,7 @@ impl AppView {
                     .child(self.close(("tab-close", id)).on_click(cx.listener(
                         move |s, _, w, cx| {
                             cx.stop_propagation();
-                            s.request_close_tab(id, w, cx);
+                            s.request_close(Scope::Tab(id), w, cx);
                         },
                     )))
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
@@ -340,7 +347,7 @@ impl AppView {
                         cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
                             w.prevent_default();
-                            s.request_close_tab(id, w, cx);
+                            s.request_close(Scope::Tab(id), w, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -1025,7 +1032,7 @@ impl AppView {
             return div().into_any_element();
         };
         let items: Vec<(&str, IconName, MenuAction)> = match kind {
-            MenuKind::Pane(_, _) => vec![],
+            MenuKind::Pane(_, _) | MenuKind::Remote(_) => vec![],
             MenuKind::Saved(v) => vec![
                 (
                     "Rename",
@@ -1239,6 +1246,47 @@ impl AppView {
             .into_iter()
             .map(|(label, icon, action)| (label.to_owned(), icon, action))
             .collect();
+        if let MenuKind::Remote(id) = kind
+            && let Some(p) = self.panes.get(id)
+        {
+            match p.session.remote.items() {
+                None => items.push((
+                    "Loading sessions…".into(),
+                    IconName::Redo,
+                    MenuAction::Disabled,
+                )),
+                Some(Err(_)) => items.push((
+                    "Retry session list".into(),
+                    IconName::Redo,
+                    MenuAction::RemoteList(*id, *pos),
+                )),
+                Some(Ok(entries)) => {
+                    if entries.is_empty() {
+                        items.push((
+                            "No sessions".into(),
+                            IconName::SquareTerminal,
+                            MenuAction::Disabled,
+                        ));
+                    }
+                    for (ticket, attached) in entries {
+                        let name = ticket.short_id();
+                        if attached {
+                            items.push((
+                                format!("Attached · {name}"),
+                                IconName::Check,
+                                MenuAction::Disabled,
+                            ));
+                        } else {
+                            items.push((
+                                format!("Resume · {name}"),
+                                IconName::Redo,
+                                MenuAction::Resume(*id, ticket),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if matches!(kind, MenuKind::MonitorGroup) {
             for group in self
                 .monitor
@@ -1277,6 +1325,44 @@ impl AppView {
                 label: tab.name.clone(),
             };
             if let Some(pane) = pane {
+                if let Some(p) = self.panes.get(&pane) {
+                    let link = &p.session.remote;
+                    if link.available() && p.session.online() {
+                        items.push((
+                            "Remote sessions".into(),
+                            IconName::SquareTerminal,
+                            MenuAction::RemoteList(pane, *pos),
+                        ));
+                        if link.ticket().is_some() {
+                            items.push((
+                                "Detach session".into(),
+                                IconName::ExternalLink,
+                                MenuAction::CloseRemote(pane),
+                            ));
+                            items.push((
+                                "End remote session".into(),
+                                IconName::Delete,
+                                MenuAction::EndRemote(pane),
+                            ));
+                        }
+                    } else if (link.ticket().is_some()
+                        || link.allow_plain.load(std::sync::atomic::Ordering::Acquire))
+                        && p.session.state.lock().unwrap().ended
+                    {
+                        if link.busy.load(std::sync::atomic::Ordering::Acquire) {
+                            items.push((
+                                "Take over session".into(),
+                                IconName::Redo,
+                                MenuAction::TakeOver(pane),
+                            ));
+                        }
+                        items.push((
+                            "Open ordinary SSH".into(),
+                            IconName::Plus,
+                            MenuAction::Ordinary(pane),
+                        ));
+                    }
+                }
                 let members = tab.layout.visual_panes();
                 if members.len() > 1 {
                     items.push((
@@ -1383,7 +1469,7 @@ impl AppView {
                             .enumerate()
                             .map(|(i, (label, icon, action))| {
                                 let selected = matches!(&action, MenuAction::MonitorInterval(v) if *v == self.monitor.interval);
-                                let disabled = matches!(&action, MenuAction::SaveTabGroup(id) if !self.group_has_terminals(*id));
+                                let disabled = matches!(&action,MenuAction::Disabled) || matches!(&action, MenuAction::SaveTabGroup(id) if !self.group_has_terminals(*id));
                                 div()
                                     .id(("menu-action", i)).flex_shrink_0()
                                     .h(px(34.))
@@ -1411,6 +1497,20 @@ impl AppView {
                                             s.clear_page_search(w,cx);
                                         }
                                         match &action {
+                                            MenuAction::Disabled=>{},
+                                            MenuAction::RemoteList(id,point)=>{
+                                                if let Some(p)=s.panes.get(id){
+                                                    p.session.remote.refresh();
+                                                    s.menu=Some((MenuKind::Remote(*id),*point));
+                                                }
+                                            }
+                                            MenuAction::CloseRemote(id)=>s.close_pane(*id,w,cx),
+                                            MenuAction::EndRemote(id)=>{
+                                                if let Some(p)=s.panes.get(id){s.confirm=Some(Confirm::EndRemote(*id,p.session.clone()));}
+                                            }
+                                            MenuAction::TakeOver(id)=>s.restart_with_control(*id,true,w,cx),
+                                            MenuAction::Resume(id,ticket)=>s.open_remote(*id,Intent::Resume(ticket.clone(),false),w,cx),
+                                            MenuAction::Ordinary(id)=>s.open_remote(*id,Intent::Plain,w,cx),
                                             MenuAction::SelectHost(h)=>{s.host_selection.toggle(h.clone());s.focus.focus(w);}
                                             MenuAction::RemoveSaved(v)=>{let r=s.workspaces.remove_saved(v);s.notify_error(r,cx);}
                                             MenuAction::RenameWorkspace(v) => s.open_form(FormKind::RenameWorkspace(v.clone()), w, cx),
@@ -1478,13 +1578,7 @@ impl AppView {
                                                 s.confirm = Some(Confirm::Group(g.clone()))
                                             }
                                             MenuAction::CloseTabGroup(id) => {
-                                                if s.settings.confirm_close()
-                                                    && s.tabs.iter().any(|tab| tab.group == *id)
-                                                {
-                                                    s.confirm = Some(Confirm::TabGroup(*id));
-                                                } else {
-                                                    s.close_tab_group(*id, w, cx);
-                                                }
+                                                s.request_close(Scope::Group(s.tab_groups[*id].number),w,cx);
                                             }
                                             MenuAction::RenameTabGroup(id) => {
                                                 s.open_form(FormKind::RenameTabGroup(*id), w, cx);
@@ -1498,11 +1592,7 @@ impl AppView {
                                             }
                                             MenuAction::Reconnect(id) => s.reconnect(*id, w, cx),
                                             MenuAction::Close(id) => {
-                                                if s.settings.confirm_close() {
-                                                    s.confirm = Some(Confirm::Tab(*id));
-                                                } else {
-                                                    s.close_tab(*id, w, cx);
-                                                }
+                                                s.request_close(Scope::Tab(*id), w, cx);
                                             }
                                         }
                                         cx.notify();
@@ -1524,6 +1614,13 @@ impl AppView {
                     .into(),
                 "Remove",
             ),
+            Confirm::EndRemote(_, _) => (
+                "End remote session",
+                "Close the remote PTY? This can interrupt running work and cannot be undone."
+                    .into(),
+                "End session",
+            ),
+            Confirm::Close(plan) => plan.prompt(),
             Confirm::Host(h) => (
                 "Delete Host",
                 format!(
@@ -1571,22 +1668,9 @@ impl AppView {
                 "Stop the tunnel and remove this service?".into(),
                 "Delete",
             ),
-            Confirm::TabGroup(id) => (
-                "Close tab group",
-                format!(
-                    "Close {} and all its terminal sessions?",
-                    self.tab_groups[*id].name
-                ),
-                "Close",
-            ),
             Confirm::Quit => (
                 "Close TermViAI",
-                "Close all terminal sessions and exit?".into(),
-                "Close",
-            ),
-            _ => (
-                "Close terminal",
-                "Close this terminal session? Running remote work may be interrupted.".into(),
+                "Exit TermViAI? Persistent sessions will stay on the server. Other terminals will close.".into(),
                 "Close",
             ),
         };
@@ -1601,7 +1685,8 @@ impl AppView {
             .justify_center()
             .child(
                 div()
-                    .w(px(420.))
+                    .w(px(460.))
+                    .max_w(relative(0.95))
                     .max_h(relative(0.8))
                     .max_w(relative(0.9))
                     .p_5()
@@ -1667,10 +1752,24 @@ impl AppView {
                                     cx.notify();
                                 }),
                             ))
-                            .child(
-                                self.danger_button("accept-confirm", button)
-                                    .on_click(cx.listener(|s, _, w, cx| s.confirm_action(w, cx))),
-                            ),
+                            .when(
+                                matches!(action, Confirm::Close(plan) if plan.has_live()),
+                                |d| {
+                                    d.child(
+                                        self.ghost_button("keep-confirm", "Keep sessions")
+                                            .on_click(
+                                                cx.listener(|s, _, w, cx| s.keep_sessions(w, cx)),
+                                            ),
+                                    )
+                                },
+                            )
+                            .when(!button.is_empty(), |d| {
+                                d.child(
+                                    self.danger_button("accept-confirm", button).on_click(
+                                        cx.listener(|s, _, w, cx| s.confirm_action(w, cx)),
+                                    ),
+                                )
+                            }),
                     ),
             )
             .into_any_element()

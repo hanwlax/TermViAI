@@ -7,7 +7,7 @@ pub enum Side {
     Top,
     Bottom,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     Pane(usize),
     Split {

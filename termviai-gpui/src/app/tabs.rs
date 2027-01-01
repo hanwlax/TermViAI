@@ -4,7 +4,7 @@ pub(super) struct TabGroup {
     pub name: String,
     pub(super) saved_id: Option<String>,
     pub(super) number: usize,
-    last_page: Option<Page>,
+    pub(super) last_page: Option<Page>,
     pub new_tab_open: bool,
 }
 
@@ -376,9 +376,6 @@ impl AppView {
         {
             remap(id);
         }
-        if let Some(Confirm::TabGroup(id)) = &mut self.confirm {
-            remap(id);
-        }
         self.menu = None;
         self.hovered_tab_group = None;
         cx.notify();
@@ -402,13 +399,6 @@ impl AppView {
             }
         }
         self.menu = None;
-        if let Some(Confirm::TabGroup(id)) = &mut self.confirm {
-            if *id == group {
-                self.confirm = None;
-            } else if *id > group {
-                *id -= 1;
-            }
-        }
         if self.active_tab_group > group {
             self.active_tab_group -= 1;
         } else if self.active_tab_group == group {
@@ -1068,11 +1058,9 @@ impl AppView {
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 cx.stop_propagation();
                                 if let Page::Terminal(id) = page {
-                                    if s.settings.confirm_close() {
+                                    s.request_close(Scope::Tab(id), w, cx);
+                                    if s.confirm.is_some() {
                                         s.tab_picker = false;
-                                        s.confirm = Some(Confirm::Tab(id));
-                                    } else {
-                                        s.close_tab(id, w, cx);
                                     }
                                 } else {
                                     s.close_new_tab(w, cx);
