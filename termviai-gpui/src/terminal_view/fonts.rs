@@ -60,8 +60,8 @@ pub(crate) fn for_cell(base: &Font, text: &str) -> Font {
     static COVERAGE: LazyLock<ttf_parser::Face<'static>> =
         LazyLock::new(|| ttf_parser::Face::parse(SYMBOLS, 0).expect("Bundled Nerd Font"));
     let mut face = base.clone();
-    // DirectWrite builds its fallback list from system fonts. Select the
-    // bundled face explicitly where it supplies a private-use icon.
+    // Prefer the bundled icon even if the primary font defines its own
+    // glyph at the same private-use code point.
     if let Some(
         ch @ ('\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}'),
     ) = text.chars().next()

@@ -9,6 +9,11 @@ name = "TermViAI"
 path = "src/main.rs"
 
 [workspace]
+exclude = ["vendor/gpui"]
+
+# Local Windows renderer recovery fix, see vendor/gpui/TERMVIAI.md.
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
 
 [dependencies]
 anyhow = "1"
